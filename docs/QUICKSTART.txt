@@ -1,0 +1,27 @@
+﻿Antigravity Route 0.1.4-rc.2  |  Windows x64
+
+Independent launcher for Google Antigravity. This release has a Chinese interface.
+No proxy service or Google account is included. The executable is unsigned.
+
+1. Verify the ZIP with SHA256SUMS.txt and extract it to a new folder.
+   In PowerShell run Get-FileHash -Algorithm SHA256 -LiteralPath .\AntigravityRoute.exe
+   after extraction and compare the result with the executable entry.
+2. Install the official Antigravity desktop application in its default location for this
+   Windows user. Save your work and exit the official client and older Route versions.
+3. Open AntigravityRoute.exe. Select 接入设置 (Connection settings). Use 粘贴并识别
+   to paste a single proxy record or 查看或编辑私密字段 to enter it manually.
+4. Select the provider's protocol and enter the expected public IPv4. A blank expected
+   address permits observation only. Check the proposed connection path before confirming.
+   If supported, prefer HTTPS CONNECT. Do not assume port 443 implies TLS.
+5. Click 检测线路 (Check route). Wait for 符合预期 (matches expected address).
+   2/2 counts samples only. Click 启动 Antigravity and sign in to the official client.
+6. Keep Route running. To quit normally, save work and exit Antigravity first.
+   Click 停止转发 (Stop forwarding) and exit Route. Stopping early can interrupt requests.
+
+If import fails, enter new settings or choose 恢复原输入 (Restore previous input) and
+check again. After sleep, run a new check before launching. Active forwarding pauses
+new connections until two consecutive checks succeed. For a lock, stop forwarding,
+resolve the cause, then check again. Review failed requests before resending them.
+
+Read PRIVACY.md before use. Avoid sharing credentials, raw logs or login URLs.
+Use 开启分享模式 to mask private fields before sharing your screen.

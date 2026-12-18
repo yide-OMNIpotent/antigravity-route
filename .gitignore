@@ -1,0 +1,10 @@
+/artifacts/
+/dist/
+*.exe
+*.pdb
+*.zip
+*.tmp
+route.dat
+events-v2.ring
+log-*.txt
+__pycache__/
