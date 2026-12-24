@@ -131,9 +131,10 @@ namespace AntigravityRoute
             gate.Start();
             int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
             var events = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var established = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             using (var upstream = new Fixture())
             using (var relay = new ConnectRelay(new Upstream(Http, async (c, h, p) => { events.Enqueue("dial"); await upstream.Dial(c, h, p).ConfigureAwait(false); events.Enqueue("dial_ok"); }), p => p == pid ? "test" : null,
-                (r, t, st, n) => events.Enqueue(st), e => { }, gate))
+                (r, t, st, n) => { events.Enqueue(st); if (st == "connect_ok") established.TrySetResult(true); }, e => { }, gate))
             using (var client = new TcpClient())
             {
                 var pending = new TaskCompletionSource<bool>();
@@ -154,6 +155,7 @@ namespace AntigravityRoute
                 var wire = client.GetStream();
                 await Wire.Write(wire, "CONNECT aicode.googleapis.com:443 HTTP/1.1\r\n\r\n", None);
                 Require((await Wire.Header(wire, 8192, None)).Contains("200"), "committed");
+                await established.Task;
                 clock.Millis = 90000;
                 Require((await RelayRequest(relay, "aicode.googleapis.com")).Contains("503 Antigravity Route Paused"), "blocked_new_flow");
                 pending.SetResult(true);

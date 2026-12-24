@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Windows.Forms;
@@ -49,6 +50,8 @@ namespace AntigravityRoute
                 gate.Apply(gate.TryStart(), new ExitResult(expected, new[] { IPAddress.Parse("1.0.0.1"), null },
                     new RouteException[2], Clock));
             }
+            if (state == "bypass")
+                gate.Lock(new RouteException(Fault.Bypass, "other_loopback_listener") { Evidence = "role0/tcp5/configured_front" });
             if (state == "stopped") gate.Stop();
             Journal.BeginSession("123456789abc");
             foreach (var entry in gate.Drain()) Journal.Critical("123456789abc", entry);
@@ -84,8 +87,8 @@ namespace AntigravityRoute
                         window.ClientSize = new Size((int)(464 * factor), Math.Min(704, (int)(632 * factor)));
                         ScaleFonts(window, factor);
                     }
-                    var modes = scale == 100 ? new[] { "ready", "running", "fluctuating", "paused", "recovering", "locked", "stopped", "empty" } :
-                        new[] { "ready", "paused", "locked" };
+                    var modes = scale == 100 ? new[] { "ready", "running", "fluctuating", "paused", "recovering", "locked", "bypass", "stopped", "empty" } :
+                        new[] { "ready", "paused", "locked", "bypass" };
                     foreach (string state in modes)
                     {
                         window.ShowSynthetic(state, 0);
@@ -114,12 +117,110 @@ namespace AntigravityRoute
                     window.ShowStartupScenario(true);
                     if (!window.PreviewLayout(0)) return 1;
                     Capture(window, root, scale + "-resume");
-                    if (!window.PreviewIsolated(root) || signal.WaitOne(0)) return 1;
+                    window.ShowReadingFixture(false);
+                    if (!window.ReadingPreviewInView()) return 1;
+                    Capture(window, root, scale + "-reading-settings");
+                    window.ShowReadingFixture(true);
+                    Capture(window, root, scale + "-reading-ready");
+                    foreach (var name in new[] { "strict", "wechat", "browser", "both", "no-front", "ncbi", "denied", "locked", "recovery", "share" })
+                    {
+                        window.ShowBrowserFixture(name);
+                        if (!window.PreviewLayout(name == "browser" ? 1 : 0)) return 1;
+                        Capture(window, root, scale + "-browser-" + name);
+                    }
+                    window.SelectPage(1);
+                    if (!window.PreviewBrowserSettingsHidden()) return 1;
+                    Capture(window, root, scale + "-browser-share-settings");
+                    using (var consent = MainForm.MakeBrowserConsent(true))
+                    {
+                        consent.StartPosition = FormStartPosition.Manual;
+                        consent.Location = new Point(-16000, -16000);
+                        consent.ShowInTaskbar = false;
+                        consent.Show();
+                        if (scale != 100)
+                        {
+                            float factor = scale / 100F;
+                            consent.Scale(new SizeF(factor, factor));
+                            ScaleFonts(consent, factor);
+                        }
+                        if (consent.CancelButton == null || consent.AcceptButton != consent.CancelButton) return 1;
+                        Capture(consent, root, scale + "-browser-consent");
+                        consent.Close();
+                    }
+                    if (!WebPreview(root, scale) || !window.PreviewIsolated(root) || signal.WaitOne(0)) return 1;
                     window.Close();
                 }
             }
             File.WriteAllText(Path.Combine(root, "preview-ok.txt"), "Isolated WinForms preview complete");
             return 0;
+        }
+
+        static bool WebPreview(string root, int scale)
+        {
+            var clock = new FixtureClock();
+            var data = new WebDiagnostics(clock);
+            bool sharing = false;
+            using (var window = new WebDiagnosisWindow(data, () => true, () => sharing, true, false))
+            {
+                window.StartPosition = FormStartPosition.Manual;
+                window.Location = new Point(-16000, -16000);
+                window.Show();
+                if (scale != 100)
+                {
+                    float factor = scale / 100F;
+                    window.Scale(new SizeF(factor, factor));
+                    window.ClientSize = new Size((int)(620 * factor), Math.Min(690, (int)(478 * factor)));
+                    ScaleFonts(window, factor);
+                }
+
+                var buttons = Descendants(window).OfType<Button>().ToArray();
+                var start = buttons.Single(b => b.Text == "开始 80 秒");
+                var mark = buttons.Single(b => b.Text == "标记已发起");
+                var summary = Descendants(window).OfType<TextBox>().Single();
+                var state = Descendants(window).OfType<Label>().Single();
+                foreach (var control in buttons)
+                    if (!window.ClientRectangle.Contains(window.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))))
+                        return false;
+
+                start.PerformClick();
+                if (start.Text != "确认开始" || mark.Enabled) return false;
+                Capture(window, root, scale + "-web-confirm");
+                start.PerformClick();
+                if (!state.Text.Contains("剩余 80 秒") || mark.Enabled) return false;
+                Capture(window, root, scale + "-web-background");
+                clock.Millis = 20000;
+                window.RefreshWeb();
+                if (!mark.Enabled || !state.Text.Contains("剩余 60 秒")) return false;
+                Capture(window, root, scale + "-web-mark");
+                mark.PerformClick();
+                var ticket = data.Begin("mp.weixin.qq.com", false, true, "mp.weixin.qq.com");
+                data.Decide(ticket, WebDecision.Policy, WebRole.Backend);
+                data.Response(ticket, 403);
+                data.Closed(ticket);
+                clock.Millis = 60000;
+                window.RefreshWeb();
+                if (mark.Enabled || !state.Text.Contains("剩余 20 秒")) return false;
+                Capture(window, root, scale + "-web-tail");
+                clock.Millis = 80000;
+                window.RefreshWeb();
+                if (!summary.Text.Contains("微信主站 请求=1") || !buttons.Single(b => b.Text == "预览导出").Enabled) return false;
+                Capture(window, root, scale + "-web-summary");
+                sharing = true;
+                window.RefreshWeb();
+                if (summary.Text.Contains("微信主站") || start.Enabled || mark.Enabled) return false;
+                Capture(window, root, scale + "-web-share");
+                window.Close();
+                return true;
+            }
+        }
+
+        static System.Collections.Generic.IEnumerable<Control> Descendants(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                yield return child;
+                foreach (var descendant in Descendants(child)) yield return descendant;
+            }
         }
 
         static void ScaleFonts(Control parent, float factor)
@@ -139,7 +240,7 @@ namespace AntigravityRoute
             }
         }
 
-        static void Capture(MainForm shell, string directory, string file)
+        static void Capture(Form shell, string directory, string file)
         {
             Application.DoEvents();
             shell.PerformLayout();
@@ -158,6 +259,67 @@ namespace AntigravityRoute
 
     sealed partial class MainForm
     {
+        internal bool PreviewBrowserSettingsHidden()
+        { return !readingIntent.Visible && !browserIntent.Visible && !electron.Visible && PreviewLayout(1); }
+
+        internal void ShowBrowserFixture(string state)
+        {
+            SetSharing(false);
+            ShowSynthetic(state == "locked" ? "locked" : state == "recovery" ? "recovering" :
+                state == "ncbi" || state == "denied" ? "running" : "ready", state == "browser" ? 1 : 0);
+            batchEdit = true;
+            readingIntent.Checked = state == "wechat" || state == "both" || state == "share";
+            browserIntent.Checked = state != "wechat" && state != "strict";
+            batchEdit = false;
+            startup = state == "no-front" ? "本轮仅核心。改用自动识别或指定核验前置后再开网页。" : null;
+            var config = measured ?? new RouteConfig(ProxyKind.Https, "proxy.example", 443, "", "", 7897, "8.8.4.4");
+            var front = new FrontSnapshot(config.Front, new FrontProof { Pid=12, Born=1 }, FrontVerdict.Verified, "fixture");
+            verified = new ConnectionRequest(config, ConnectionMode.FixedFront, front, readingIntent.Checked,
+                browserIntent.Checked && state != "no-front", electron.Checked);
+            previewBrowserStatus = state == "ncbi" ? BrowserNotice(new ReadingEvent(ReadingStage.Stream, ReadingOutcome.Established, 200, WebGroup.Ncbi)) :
+                state == "denied" ? BrowserNotice(new ReadingEvent(ReadingStage.FrontConnect, ReadingOutcome.Rejected, 403)) :
+                state == "locked" ? "通用网页 · 线路已锁定" : state == "recovery" ? "通用网页 · 等待复检" : null;
+            if (state == "share") SetSharing(true);
+            UpdateControls();
+            if (state == "browser")
+            {
+                ((ScrollableControl)advancedFields.Parent).ScrollControlIntoView(browserIntent);
+                var zone = advancedFields.Parent;
+                if (!zone.ClientRectangle.Contains(zone.RectangleToClient(browserIntent.RectangleToScreen(browserIntent.ClientRectangle))))
+                    throw new InvalidOperationException("preview_browser_intent_scroll");
+            }
+        }
+
+        internal void ShowReadingFixture(bool ready)
+        {
+            importBlocked = false;
+            startup = null;
+            SetSharing(false);
+            ShowSynthetic("ready", ready ? 0 : 1);
+            batchEdit = true;
+            readingIntent.Checked = true;
+            batchEdit = false;
+            if (ready)
+            {
+                var current = new RouteConfig(ProxyKind.Https, "proxy.example", 443, "", "", 7897, "8.8.4.4");
+                verified = new ConnectionRequest(current, ConnectionMode.FixedFront,
+                    new FrontSnapshot(current.Front, new FrontProof { Pid = 12, Born = 1 }, FrontVerdict.Verified, "preview"), true);
+            }
+            UpdateControls();
+            if (!ready)
+            {
+                Application.DoEvents();
+                ((ScrollableControl)advancedFields.Parent).ScrollControlIntoView(readingIntent);
+            }
+        }
+
+        internal bool ReadingPreviewInView()
+        {
+            var scroll = advancedFields.Parent;
+            var bounds = scroll.RectangleToClient(readingIntent.RectangleToScreen(readingIntent.ClientRectangle));
+            return readingIntent.Visible && scroll.ClientRectangle.Contains(bounds) && PreviewLayout(1);
+        }
+
         internal void ShowSynthetic(string state, int target)
         {
             batchEdit = true;

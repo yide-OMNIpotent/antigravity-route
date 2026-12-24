@@ -311,7 +311,7 @@ namespace AntigravityRoute
                     {
                         await form.LaunchFixture();
                         bool cancelled = mode == "cancel" || mode == "close" || mode == "edit";
-                        Require(probes == 0 && dials == 0 && bytes == 0 && !receiver.Pending && store.Writes == 0 && starts == 0 &&
+                        Require(probes == 0 && dials == 0 && bytes == 0 && !receiver.PendingFromThisProcess && store.Writes == 0 && starts == 0 &&
                             !form.FixtureCanStart && discoveries == (cancelled ? 1 : 2), "r3_zero_external_" + mode);
                         if (!cancelled)
                             Require(form.FixtureNotice != null && form.FixtureNotice.Contains("重新选择线路"), "r3_reselect_notice");

@@ -68,6 +68,60 @@ namespace AntigravityRoute
                 await Check(results, "r2_resume_during_probe_and_save", WakeDuringProbeAndSave);
                 await Check(results, "r2_resume_during_launch_and_transfer", WakeDuringLaunchAndActiveRoute);
                 await Check(results, "r3_recheck_automatic_after_consent", AutomaticPathReauthorization);
+                await Check(results, "d01_diagnostics_preserve_relay_policy", DiagPolicy);
+                await Check(results, "d02_web_owner_attribution", DiagOwner);
+                await Check(results, "d03_periodic_background_and_exit", DiagPeriodic);
+                await Check(results, "d04_exact_wechat_and_resource_targets", DiagTarget);
+                await Check(results, "d05_web_window_epochs", DiagEpochs);
+                await Check(results, "d06_bounded_observation_under_burst", () => DiagBurst(results));
+                await Check(results, "d07_web_preview_and_export_privacy", DiagPrivacy);
+                await Check(results, "d08_web_history_session_isolation", DiagSession);
+                await Check(results, "w01_reading_opt_in_and_protocol", W01ModeAndProtocol);
+                await Check(results, "w02_fixed_isp_core_matrix", W02CoreMatrix);
+                await Check(results, "w03_reading_tunnel_half_close", W03HalfClose);
+                await Check(results, "w04_reading_credential_isolation", W04Secrets);
+                await Check(results, "w05_reading_process_authorization", W05Owners);
+                await Check(results, "w06_strict_connect_targets", W06Headers);
+                await Check(results, "w07_current_verified_front_only", W07BoundFront);
+                await Check(results, "w08_reading_fault_isolation", W08FaultIsolation);
+                await Check(results, "w09_revoke_pending_connections", W09Leases);
+                await Check(results, "w10_independent_exit_evidence", W10ExitIsolation);
+                await Check(results, "w11_reading_diagnostics_isolation", W11WebEvidence);
+                await Check(results, "w12_new_connect_policy", W12NewTargets);
+                await Check(results, "w13_prior_route_protections", W13Protection);
+                await Check(results, "w14_reading_capacity_core_reserve", () => W14Quotas(results));
+                await Check(results, "w15_relay_cleanup_across_sessions", W15Release);
+                await Check(results, "c01_strict_and_wechat_ncbi_denied", C01Strict);
+                await Check(results, "c02_session_intent_and_ui", C02Options);
+                await Check(results, "c03_ncbi_duplex_targets", C03Ncbi);
+                await Check(results, "c04_generic_redirect_targets", C04Redirects);
+                await Check(results, "c05_core_matrix_four_modes", C05Core);
+                await Check(results, "c06_reserved_and_probe_isolation", C06Reserved);
+                await Check(results, "c07_verified_desktop_only", C07Owners);
+                await Check(results, "c08_connect_authority_validation", C08Authority);
+                await Check(results, "c09_independent_wechat_browser", C09Independent);
+                await Check(results, "c10_pinned_listener_and_peer", C10Front);
+                await Check(results, "c11_shared_front_credential_isolation", C11Credentials);
+                await Check(results, "c12_front_errors_do_not_lock_core", C12Failures);
+                await Check(results, "c13_browser_revoke_and_committed_flow", C13Revoke);
+                await Check(results, "c14_wake_expiry_and_recovery", C14Wake);
+                await Check(results, "c15_bounded_web_capacity_and_core_benchmark", () => C15Capacity(results), 65000);
+                await Check(results, "c16_binary_half_close_and_new_targets", C16Payload);
+                await Check(results, "c17_relative_stage_statistics", () => Sync(C17Timing));
+                await Check(results, "c18_web_privacy_and_session_reset", C18Privacy);
+                await Check(results, "c19_launch_isolation_and_electron", () => Sync(C19Launch));
+                await Check(results, "n01_process_rows_match_wmi", () => Sync(N01ProcessRows));
+                await Check(results, "n02_service_rows_match_wmi", () => Sync(N02ServiceRows));
+                await Check(results, "n03_identity_queries_under_load", () => N03IdentityLoad(results));
+                await Check(results, "n04_full_web_cap_recycles_idle", N04Recycle);
+                await Check(results, "n05_conclusion_per_group", () => Sync(N05Conclusions));
+                await Check(results, "n06_unfinished_is_not_a_gap", () => Sync(N06Pending));
+                await Check(results, "n07_first_connection_is_earliest", () => Sync(N07FirstArrival));
+                await Check(results, "n08_electron_proxy_default", N08ElectronDefault);
+                await Check(results, "n09_bypass_message", () => Sync(N09BypassMessage));
+                await Check(results, "n10_refused_request_costs_no_tunnel", N10RefusedRequests);
+                await Check(results, "n11_fresh_tunnel_is_not_idle", N11FreshTunnel);
+                await Check(results, "n12_core_reserve_survives_web_burst", N12CoreReserve);
             }
             else return false;
 
@@ -111,6 +165,16 @@ namespace AntigravityRoute
             readonly TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
             internal int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
             internal bool Pending { get { return listener.Pending(); } }
+            internal bool PendingFromThisProcess
+            {
+                get
+                {
+                    if (!listener.Pending()) return false;
+                    int owner = Process.GetCurrentProcess().Id;
+                    return TcpTable.Rows(false).Any(row => row.Pid == owner && row.RemotePort == Port &&
+                        row.Local.Equals(IPAddress.Loopback) && row.Remote.Equals(IPAddress.Loopback));
+                }
+            }
             internal Fixture() { listener.Start(); }
             internal Task Dial(TcpClient c, string host, int port) { return c.ConnectAsync(IPAddress.Loopback, Port); }
             internal async Task Serve(Func<Stream, Task> server)
@@ -255,7 +319,7 @@ namespace AntigravityRoute
                     });
                     await Expect(Fault.Tls, () => upstream.OpenTunnelAsync("test.example", 443, None, true));
                     await server;
-                    Require(attempts == 1 && !service.Pending, "tls_failure_no_downgrade");
+                    Require(attempts == 1 && !service.PendingFromThisProcess, "tls_failure_no_downgrade");
                 }
             }
         }

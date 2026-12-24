@@ -74,17 +74,17 @@ namespace AntigravityRoute
                         return ConnectionChoice.Cancel;
                     };
                     await form.DetectFixture();
-                    Require(dials == 0 && !peer.Pending && !form.FixtureCanStart, "no_tcp_on_cancel");
+                    Require(dials == 0 && !peer.PendingFromThisProcess && !form.FixtureCanStart, "no_tcp_on_cancel");
                     form.TestConfirm = (req, review) => (ConnectionChoice)(-1);
                     await form.DetectFixture();
-                    Require(dials == 0 && !peer.Pending && !form.FixtureCanStart, "no_tcp_on_close");
+                    Require(dials == 0 && !peer.PendingFromThisProcess && !form.FixtureCanStart, "no_tcp_on_close");
                     form.TestConfirm = (req, review) =>
                     {
                         form.ImportFixture("https://changed.example:443", ConnectionMode.Direct, false);
                         return ConnectionChoice.Connect;
                     };
                     await form.DetectFixture();
-                    Require(dials == 0 && !peer.Pending && !form.FixtureCanStart, "edit_during_consent");
+                    Require(dials == 0 && !peer.PendingFromThisProcess && !form.FixtureCanStart, "edit_during_consent");
                     form.ImportFixture(scheme + "://sample_user:" + secret + "@8.8.4.4:443", ConnectionMode.Direct, true);
                     form.TestConfirm = (req, review) => ConnectionChoice.Connect;
                     var server = peer.Serve(async stream =>
@@ -194,7 +194,7 @@ namespace AntigravityRoute
                 var config = new RouteConfig(ProxyKind.Http, Http.Host, Http.Port, Http.User, Http.Password, peer.Port, "");
                 await Expect(Fault.FrontOwner, () => new Upstream(config, front: front, pinned: proof)
                     .OpenTunnelAsync("test.example", 443, None));
-                Require(!peer.Pending, "new_trusted_epoch_no_connect");
+                Require(!peer.PendingFromThisProcess, "new_trusted_epoch_no_connect");
             }
         }
 
@@ -328,7 +328,7 @@ namespace AntigravityRoute
 
         internal bool ImportSmoke()
         {
-            bool rootControls = paste.Enabled && detect.Enabled && !launch.Enabled && !advancedFields.Visible;
+            bool rootControls = paste.Enabled && !detect.Enabled && !launch.Enabled && !advancedFields.Visible;
             ApplyImport(ProxyImport.Parse("http://existing:sample@other.example:443"));
             remember.Checked = true;
             var secret = "invalid-fixture-" + Guid.NewGuid().ToString("N");
