@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Management;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -110,10 +110,135 @@ namespace AntigravityRoute
                 if (pid != 0) break;
                 await Task.Delay(35, token).ConfigureAwait(false);
             }
-            if (pid != snapshot.Proof.Pid || !snapshot.Same(Inspect(snapshot.Port)))
-                throw new RouteException(Fault.FrontOwner, "front_peer_changed");
+            if (pid != snapshot.Proof.Pid)
+                throw new RouteException(Fault.FrontOwner, "front_peer_changed") { IdentityChanged = pid != 0 };
+            var latest = Inspect(snapshot.Port);
+            if (!snapshot.Same(latest))
+                throw new RouteException(Fault.FrontOwner, "front_peer_changed")
+                    { IdentityChanged = latest.Verdict != FrontVerdict.Indeterminate };
         }
 
+    }
+
+    // One row of the kernel's process list. Unlike a process handle, it also covers
+    // services that run under other accounts. All fields describe the same moment.
+    sealed class ProcessRow
+    {
+        internal int Pid, Parent, Session;
+        internal long Born;
+        internal string Name;
+
+        [DllImport("ntdll.dll")]
+        static extern int NtQuerySystemInformation(int kind, IntPtr buffer, int length, out int used);
+
+        // Null means there is no such process. An unreadable list throws, so callers fail closed.
+        internal static ProcessRow Find(int pid)
+        {
+            int size = 2 * 1024 * 1024;
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                IntPtr list = Marshal.AllocHGlobal(size);
+                try
+                {
+                    int used;
+                    int status = NtQuerySystemInformation(5, list, size, out used);
+                    if (status == 0) return Scan(list, Math.Min(used, size), pid);
+                    if (status != unchecked((int)0xC0000004) || used > 64 * 1024 * 1024) throw new Win32Exception(status);
+                    // Threads can start before the next call.
+                    size = Math.Max(size, used) + 512 * 1024;
+                }
+                finally { Marshal.FreeHGlobal(list); }
+            }
+            throw new Win32Exception(24); // ERROR_BAD_LENGTH
+        }
+
+        // x64 layout of SYSTEM_PROCESS_INFORMATION. This program is built for x64 only.
+        static ProcessRow Scan(IntPtr list, int length, int pid)
+        {
+            for (int offset = 0; ;)
+            {
+                if (offset < 0 || offset > length - 256) throw new Win32Exception(13); // ERROR_INVALID_DATA
+                IntPtr row = IntPtr.Add(list, offset);
+                if (Marshal.ReadInt64(row, 80) == pid)
+                {
+                    long created = Marshal.ReadInt64(row, 32), name = Marshal.ReadInt64(row, 64) - list.ToInt64();
+                    int bytes = (ushort)Marshal.ReadInt16(row, 56);
+                    if (created <= 0 || name < 0 || name > length - bytes) throw new Win32Exception(13);
+                    return new ProcessRow { Pid = pid, Parent = (int)Marshal.ReadInt64(row, 88), Session = Marshal.ReadInt32(row, 100),
+                        Born = DateTime.FromFileTimeUtc(created).Ticks, Name = Marshal.PtrToStringUni(IntPtr.Add(list, (int)name), bytes / 2) };
+                }
+                int next = Marshal.ReadInt32(row, 0);
+                if (next == 0) return null;
+                offset += next;
+            }
+        }
+    }
+
+    // The service manager's own record of one service.
+    sealed class ServiceRow
+    {
+        internal bool Running;
+        internal int Pid;
+        internal string Account, Path;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Status { internal uint Type, State, Controls, ExitCode, SpecificCode, CheckPoint, WaitHint, Pid, Flags; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct Registration
+        {
+            internal uint Type, Start, ErrorControl;
+            internal IntPtr Path, Group;
+            internal uint Tag;
+            internal IntPtr Dependencies, Account, DisplayName;
+        }
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr OpenSCManager(string machine, string database, uint access);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr OpenService(IntPtr manager, string name, uint access);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        static extern bool QueryServiceStatusEx(IntPtr service, int level, out Status status, int size, out int needed);
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool QueryServiceConfig(IntPtr service, IntPtr buffer, int size, out int needed);
+        [DllImport("advapi32.dll")]
+        static extern bool CloseServiceHandle(IntPtr handle);
+
+        // Null means the service is not installed. An unreadable one throws, so callers fail closed.
+        internal static ServiceRow Find(string name)
+        {
+            IntPtr manager = OpenSCManager(null, null, 1); // connect
+            if (manager == IntPtr.Zero) throw new Win32Exception();
+            try
+            {
+                IntPtr service = OpenService(manager, name, 5); // query configuration and status
+                if (service == IntPtr.Zero)
+                {
+                    int code = Marshal.GetLastWin32Error();
+                    if (code == 1060) return null; // ERROR_SERVICE_DOES_NOT_EXIST
+                    throw new Win32Exception(code);
+                }
+                try { return Read(service); }
+                finally { CloseServiceHandle(service); }
+            }
+            finally { CloseServiceHandle(manager); }
+        }
+
+        static ServiceRow Read(IntPtr service)
+        {
+            const int capacity = 8192; // documented maximum
+            Status status;
+            int needed;
+            if (!QueryServiceStatusEx(service, 0, out status, Marshal.SizeOf(typeof(Status)), out needed)) throw new Win32Exception();
+            IntPtr buffer = Marshal.AllocHGlobal(capacity);
+            try
+            {
+                if (!QueryServiceConfig(service, buffer, capacity, out needed)) throw new Win32Exception();
+                var registration = (Registration)Marshal.PtrToStructure(buffer, typeof(Registration));
+                return new ServiceRow { Running = status.State == 4, Pid = (int)status.Pid,
+                    Account = Marshal.PtrToStringUni(registration.Account) ?? "", Path = Marshal.PtrToStringUni(registration.Path) ?? "" };
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
     }
 
     sealed class WindowsFrontEvidence : IFrontEvidence
@@ -135,29 +260,26 @@ namespace AntigravityRoute
             var proof = new FrontProof { Pid = pid, Session = -1 };
             try
             {
-                using (var core = ProcessRow(pid))
-                {
-                    if (core == null) return proof;
-                    proof.Name = Text(core, "Name");
-                    proof.Parent = Number(core, "ParentProcessId");
-                    proof.Session = Number(core, "SessionId");
-                    proof.Born = Born(core);
-                }
+                var core = ProcessRow.Find(pid);
+                if (core == null) return proof;
+                proof.Name = core.Name;
+                proof.Parent = core.Parent;
+                proof.Session = core.Session;
+                proof.Born = core.Born;
                 if (!FrontProxy.Kernels.Contains(proof.Name, StringComparer.OrdinalIgnoreCase)) return proof;
                 string image = ProcInfo.TryGetImage(pid, out proof.ImageStage, out proof.ImageError);
                 bool native = image == null && proof.Session == 0;
                 if (native) image = KernelImage.Read(pid);
                 proof.ImageKnown = !String.IsNullOrEmpty(image);
-                proof.Source = image == null ? "wmi_topology" : native ? "kernel_nt_image" : "win32_image";
+                proof.Source = image == null ? "process_topology" : native ? "kernel_nt_image" : "win32_image";
                 if (proof.Session == 0) InspectService(proof, image, native);
                 else proof.UserImageMatches = UserInstall(pid, image, proof.Name, proof.Session);
-                using (var current = ProcessRow(pid))
-                    if (current == null || Born(current) != proof.Born || Number(current, "ParentProcessId") != proof.Parent ||
-                        Number(current, "SessionId") != proof.Session || Text(current, "Name") != proof.Name) proof.Born = 0;
+                var current = ProcessRow.Find(pid);
+                if (current == null || current.Born != proof.Born || current.Parent != proof.Parent ||
+                    current.Session != proof.Session || current.Name != proof.Name) proof.Born = 0;
             }
-            catch (ManagementException) { proof.Born = 0; }
+            catch (Win32Exception) { proof.Born = 0; }
             catch (UnauthorizedAccessException) { proof.Born = 0; }
-            catch (System.Runtime.InteropServices.COMException) { proof.Born = 0; }
             return proof;
         }
 
@@ -184,30 +306,26 @@ namespace AntigravityRoute
 
         static void InspectService(FrontProof proof, string coreImage, bool native)
         {
-            using (var service = Query("SELECT State, StartName, ProcessId, PathName FROM Win32_Service WHERE Name='clash_verge_service'"))
-            {
-                if (service == null || Text(service, "State") != "Running") return;
-                proof.ServiceRunning = true;
-                proof.ServicePid = Number(service, "ProcessId");
-                if (proof.ServicePid <= 0 || proof.Parent != proof.ServicePid) return;
-                using (var parent = ProcessRow(proof.ServicePid))
-                {
-                    if (parent == null) return;
-                    proof.ServiceBorn = Born(parent);
-                    proof.ServiceTopology = Number(parent, "SessionId") == 0 &&
-                        SamePath(Text(parent, "Name"), "clash-verge-service.exe") && SamePath(Text(service, "StartName"), "LocalSystem");
-                    // The exact LocalSystem registration anchors the install root. Kernel-reported
-                    // image paths tie both running images to that root even when READ_CONTROL is denied.
-                    string registered = Text(service, "PathName").Trim();
-                    if (registered.StartsWith("\"", StringComparison.Ordinal) && registered.EndsWith("\"", StringComparison.Ordinal))
-                        registered = registered.Substring(1, registered.Length - 2);
-                    string parentImage = ProcInfo.Image(proof.ServicePid);
-                    proof.ServiceImageMatches = SamePath(registered, ServiceImage) && RootIsDirectory() &&
-                        (parentImage == null ? KernelImage.Matches(KernelImage.Read(proof.ServicePid), ServiceImage) : SamePath(parentImage, ServiceImage));
-                    string expected = Path.Combine(ServiceRoot, "cores", proof.Name);
-                    proof.KernelImageMatches = native ? KernelImage.Matches(coreImage, expected) : SamePath(coreImage, expected);
-                }
-            }
+            var service = ServiceRow.Find("clash_verge_service");
+            if (service == null || !service.Running) return;
+            proof.ServiceRunning = true;
+            proof.ServicePid = service.Pid;
+            if (proof.ServicePid <= 0 || proof.Parent != proof.ServicePid) return;
+            var parent = ProcessRow.Find(proof.ServicePid);
+            if (parent == null) return;
+            proof.ServiceBorn = parent.Born;
+            proof.ServiceTopology = parent.Session == 0 &&
+                SamePath(parent.Name, "clash-verge-service.exe") && SamePath(service.Account, "LocalSystem");
+            // The exact LocalSystem registration anchors the install root. Kernel-reported
+            // image paths tie both running images to that root even when READ_CONTROL is denied.
+            string registered = service.Path.Trim();
+            if (registered.StartsWith("\"", StringComparison.Ordinal) && registered.EndsWith("\"", StringComparison.Ordinal))
+                registered = registered.Substring(1, registered.Length - 2);
+            string parentImage = ProcInfo.Image(proof.ServicePid);
+            proof.ServiceImageMatches = SamePath(registered, ServiceImage) && RootIsDirectory() &&
+                (parentImage == null ? KernelImage.Matches(KernelImage.Read(proof.ServicePid), ServiceImage) : SamePath(parentImage, ServiceImage));
+            string expected = Path.Combine(ServiceRoot, "cores", proof.Name);
+            proof.KernelImageMatches = native ? KernelImage.Matches(coreImage, expected) : SamePath(coreImage, expected);
         }
 
         static bool RootIsDirectory()
@@ -222,25 +340,6 @@ namespace AntigravityRoute
         }
 
         static bool SamePath(string a, string b) { return String.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
-        static string Text(ManagementBaseObject row, string key) { return Convert.ToString(row[key]); }
-        static int Number(ManagementBaseObject row, string key) { return Convert.ToInt32(row[key]); }
-        static long Born(ManagementBaseObject row)
-        {
-            string value = Text(row, "CreationDate");
-            return String.IsNullOrEmpty(value) ? 0 : ManagementDateTimeConverter.ToDateTime(value).ToUniversalTime().Ticks;
-        }
-
-        static ManagementObject ProcessRow(int pid)
-        {
-            return Query("SELECT Name, ParentProcessId, SessionId, CreationDate FROM Win32_Process WHERE ProcessId=" + pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        }
-
-        static ManagementObject Query(string statement)
-        {
-            using (var search = new ManagementObjectSearcher(statement))
-            using (var rows = search.Get())
-                return rows.Cast<ManagementObject>().FirstOrDefault();
-        }
     }
 
     static class KernelImage

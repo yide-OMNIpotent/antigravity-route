@@ -14,7 +14,12 @@ namespace AntigravityRoute
         readonly object sync = new object();
         internal readonly RouteConfig Config;
         readonly ConnectionRequest request;
-        internal Mutex LegacyWindowGuard;
+        internal IDisposable EarlierVersions;
+        internal readonly WebDiagnostics Web;
+        internal bool ElectronProxy { get { return request.Electron; } }
+        internal bool ReadingActive { get { return request.ReadingApproved; } }
+        internal bool BrowserActive { get { return request.BrowserApproved; } }
+        internal volatile string BrowserStatus;
         internal readonly CancellationTokenSource Stop = new CancellationTokenSource();
         internal readonly AppSession App = new AppSession();
         internal readonly ExitMonitor Monitor;
@@ -42,8 +47,10 @@ namespace AntigravityRoute
             var config = Config = request.Config;
 #if ROUTE_TEST
             Gate = new ExitGate(last, clock ?? RouteClock.Live);
+            Web = new WebDiagnostics(clock ?? RouteClock.Live);
 #else
             Gate = new ExitGate(last, RouteClock.Live);
+            Web = new WebDiagnostics(RouteClock.Live);
 #endif
             this.journal = journal; this.completed = completed;
             var upstream = new Upstream(config, evidence: (stage, result) => journal.RouteEvent(config, "local", stage, result, 0),
@@ -79,7 +86,17 @@ namespace AntigravityRoute
             {
                 Halt(fault);
                 changed(this, MainForm.MessageFor(fault));
-            }, Gate);
+            }, Gate, Web, App.ObserveOwner, request.ReadingApproved ? new ReadingTunnel(request.Front) : null, entry =>
+            {
+                journal.Add(config.Id, "tool", "reading", entry.Stage + "/" + entry.Outcome, entry.Code);
+                if (entry.Outcome != ReadingOutcome.Closed)
+                    changed(this, MainForm.ReadingNotice(entry.Outcome));
+            }, request.BrowserApproved ? new BrowserTunnel(request.Front) : null, entry =>
+            {
+                if (entry.Outcome == ReadingOutcome.Closed) return;
+                BrowserStatus = MainForm.BrowserNotice(entry);
+                changed(this, "网页接入状态已更新");
+            });
         }
 
         internal void Open() { Gate.Start(); Drain(); }
@@ -129,6 +146,7 @@ namespace AntigravityRoute
                             if (Gate.Apply(round, result))
                             {
                                 if (Gate.Status().Mode == RouteMode.Locked) Relay.Gate(false, true);
+                                Web.ExitCheck(result);
                                 completed(this, result);
                             }
                         }
@@ -151,6 +169,7 @@ namespace AntigravityRoute
 
         internal void Resume()
         {
+            Web.Interrupt(WebEnd.Wake);
             Gate.Resume();
             lock (sync) if (runningProbe != null) runningProbe.Cancel();
             Wake();
@@ -169,16 +188,22 @@ namespace AntigravityRoute
         internal void Drain()
         {
             lock (draining)
-                foreach (var entry in Gate.Drain()) journal.Critical(Config.Id, entry);
+                foreach (var entry in Gate.Drain())
+                {
+                    if (entry.Kind == "paused" || entry.Kind == "locked" || entry.Kind == "power_resume")
+                        Web.Interrupt(WebEnd.Safety);
+                    journal.Critical(Config.Id, entry);
+                }
         }
 
         public void Dispose()
         {
+            Web.Interrupt(WebEnd.SessionEnded);
             Gate.Stop();
             Stop.Cancel();
             Relay.Dispose();
             App.Dispose();
-            if (LegacyWindowGuard != null) LegacyWindowGuard.Dispose();
+            if (EarlierVersions != null) EarlierVersions.Dispose();
             Drain();
         }
     }
@@ -188,7 +213,11 @@ namespace AntigravityRoute
         readonly ComboBox protocol = new ComboBox(), connection = new ComboBox();
         readonly TextBox host = new TextBox(), username = new TextBox(), password = new TextBox(), expected = new TextBox();
         readonly NumericUpDown port = new NumericUpDown(), frontPort = new NumericUpDown();
-        readonly CheckBox remember = new CheckBox(), electron = new CheckBox();
+        readonly CheckBox remember = new CheckBox(), electron = new CheckBox(), readingIntent = new CheckBox();
+        readonly CheckBox browserIntent = new CheckBox();
+        readonly Label readingState = new Label(), browserState = new Label();
+        bool electronPreference, syncingOptions;
+        const string ProtocolNeeded = "请先选择供应商协议，再检测线路。";
         readonly Button detect = new AeroButton(true), launch = new AeroButton(true), stop = new AeroButton(true), details = new AeroButton();
         readonly Button paste = new AeroButton(), advanced = new AeroButton(), recheck = new AeroButton();
         readonly TableLayoutPanel advancedFields = new TableLayoutPanel();
@@ -383,6 +412,26 @@ namespace AntigravityRoute
             UpdateControls();
         }
 
+        void AccessOptionsChanged()
+        {
+            if (!initialized || batchEdit || syncingOptions) return;
+            InvalidateDetection();
+            if (!importBlocked) startup = null;
+            UpdateControls();
+        }
+
+        void BrowserOptionChanged()
+        {
+            syncingOptions = true;
+            try
+            {
+                if (browserIntent.Checked) electronPreference = electron.Checked;
+                electron.Checked = browserIntent.Checked || electronPreference;
+            }
+            finally { syncingOptions = false; }
+            AccessOptionsChanged();
+        }
+
         void InvalidateDetection()
         {
             CancelOperation();
@@ -484,6 +533,8 @@ namespace AntigravityRoute
         internal Func<int, FrontSnapshot> TestInspect;
         internal Func<ConnectionRequest, bool, ConnectionChoice> TestConfirm;
         internal Func<ConnectionRequest, CancellationToken, Task<ExitResult>> TestProbe;
+        internal Func<ConnectionRequest, bool> TestReadingConfirm;
+        internal Func<ConnectionRequest, bool, bool> TestBrowserConfirm;
         internal Func<Task> TestVerifyLaunch;
         internal Action TestStartLaunch;
 #endif
@@ -597,7 +648,7 @@ namespace AntigravityRoute
             if (TestProbe == null && !liveWindow) throw new InvalidOperationException("Set isolated probe");
             if (TestProbe != null)
             {
-                if (request.UsesAutomaticDiscovery)
+                if (request.UsesAutomaticDiscovery || request.ReadingApproved || request.BrowserApproved)
                     await Task.Run(() => RecheckPath(request), ticket.Token);
                 RequireCurrent(ticket);
                 return await TestProbe(request, ticket.Token);
@@ -606,7 +657,7 @@ namespace AntigravityRoute
             return await Task.Run(() =>
             {
                 RequireCurrent(ticket);
-                if (request.UsesAutomaticDiscovery) RecheckPath(request);
+                if (request.UsesAutomaticDiscovery || request.ReadingApproved || request.BrowserApproved) RecheckPath(request);
                 RequireCurrent(ticket);
                 var config = request.Config;
                 return new ExitMonitor(config, new Upstream(config,
@@ -615,10 +666,75 @@ namespace AntigravityRoute
             }, ticket.Token);
         }
 
+        bool ProtocolConfirmed { get { return protocol.SelectedIndex >= 0 && protocol.SelectedIndex < UnconfirmedProtocol; } }
+
+        const string BrowserConsent = "本次会话允许已核验的 Antigravity 桌面进程通过本机 Clash 访问普通 HTTPS 网站及其页面资源。" +
+            "权限也可能覆盖同进程的后台请求，无法只限定一个标签页。需同时设置 Electron 代理参数。\n\n" +
+            "Clash 负责解析与出口选择，可能使用本机公网地址。请确认你的 Clash 规则能拦截私网目的和重新解析后的私网地址。" +
+            "固定 ISP 核验仅适用于核心线路，网页线路不会收到 ISP 账号密码。退出本轮即可收回权限。";
+
+#if ROUTE_PREVIEW
+        string previewBrowserStatus;
+#endif
+
+        internal static Form MakeBrowserConsent(bool reading)
+        {
+            var dialog = new Form { Text = "确认本轮网页访问范围", StartPosition = FormStartPosition.CenterParent,
+                Font = new Font("Microsoft YaHei UI", 9F), FormBorderStyle = FormBorderStyle.FixedDialog,
+                ShowInTaskbar = false, MaximizeBox = false, MinimizeBox = false, AutoScaleMode = AutoScaleMode.Dpi,
+                ClientSize = new Size(480, 252) };
+            string message = BrowserConsent;
+            if (reading) message += "\n\n微信阅读也将在本轮单独授权，仅允许微信主站。";
+            var text = new Label { Dock = DockStyle.Fill, Padding = new Padding(16), Text = message };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 47, Padding = new Padding(8),
+                FlowDirection = FlowDirection.RightToLeft };
+            var cancel = new Button { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+            bar.Controls.Add(cancel);
+            bar.Controls.Add(new Button { Text = "仅本次允许", DialogResult = DialogResult.OK, AutoSize = true });
+            dialog.Controls.Add(text);
+            dialog.Controls.Add(bar);
+            dialog.AcceptButton = dialog.CancelButton = cancel;
+            dialog.Shown += (sender, args) => cancel.Select();
+            return dialog;
+        }
+
+        bool ConfirmBrowser(ConnectionRequest request, bool reading)
+        {
+#if ROUTE_TEST
+            if (TestBrowserConfirm != null) return TestBrowserConfirm(request, reading);
+            if (!liveWindow) throw new InvalidOperationException("Set isolated browser confirmation");
+#endif
+            if (!request.CanBindReading)
+                return MessageBox.Show(this, "通用网页需要已核验的 Clash。请取消并改用自动识别或指定前置，或确定本轮仅使用核心线路。",
+                    "通用网页暂不可用", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+            using (var dialog = MakeBrowserConsent(reading))
+                return dialog.ShowDialog(this) == DialogResult.OK;
+        }
+
+        bool ConfirmReading(ConnectionRequest request)
+        {
+#if ROUTE_TEST
+            if (TestReadingConfirm != null) return TestReadingConfirm(request);
+            if (!liveWindow) throw new InvalidOperationException("Set isolated reading confirmation");
+#endif
+            if (!request.CanBindReading)
+                return MessageBox.Show(this, "本轮未核验 Clash。请选择可用前置并重新检测，或点「确定」本轮仅使用核心线路。",
+                    "微信阅读暂不可用", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+            return MessageBox.Show(this, "本轮允许已核验客户端将 mp.weixin.qq.com:443 的新隧道交给已绑定的 Clash。该授权覆盖此主机全部路径。\n\n" +
+                "Clash 会按现有规则选择最终出口，可能使用本地公网地址或其他节点。固定 ISP 检查只覆盖核心线路。",
+                "确认本轮微信阅读", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+        }
+
         async Task Detect()
         {
             ApplyPendingResume();
             if (managed != null || operation != null || importBlocked || IsDisposed) return;
+            if (!ProtocolConfirmed)
+            {
+                startup = ProtocolNeeded;
+                UpdateControls();
+                return;
+            }
             InvalidateDetection();
             var ticket = new PendingOperation(appliedWake);
             operation = ticket;
@@ -637,6 +753,14 @@ namespace AntigravityRoute
                 } while (true);
 
                 RequireCurrent(ticket);
+                bool proxy = request.Config.Kind != ProxyKind.Current;
+                bool reading = proxy && readingIntent.Checked, browser = proxy && browserIntent.Checked;
+                if (browser ? !ConfirmBrowser(request, reading) : reading && !ConfirmReading(request))
+                    throw new OperationCanceledException();
+                RequireCurrent(ticket);
+                bool bound = request.CanBindReading;
+                request = request.WithAccess(reading && bound, browser && bound,
+                    browser && !bound ? electronPreference : electron.Checked);
                 var config = request.Config;
                 journal.BeginSession(config.Id);
                 journal.RouteEvent(config, "both", "route_selected", "selected", 0);
@@ -675,7 +799,7 @@ namespace AntigravityRoute
         void Forget()
         {
             if (!hasStored) return;
-            bool confirmed = MessageBox.Show(this, "要清除候选版已保存的线路和凭据吗？活动转发继续用内存中的线路，直到停止。",
+            bool confirmed = MessageBox.Show(this, "要清除本版已保存的线路和凭据吗？活动转发继续用内存中的线路，直到停止。",
                 "忘记已保存线路", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
             ForgetSaved(confirmed);
         }
@@ -688,6 +812,7 @@ namespace AntigravityRoute
             try
             {
                 remember.Checked = false;
+                readingIntent.Checked = browserIntent.Checked = false;
                 profile.Forget();
                 hasStored = false;
                 protocol.SelectedIndex = UnconfirmedProtocol;
@@ -697,7 +822,7 @@ namespace AntigravityRoute
                 frontPort.Value = 1;
                 frontManual = expectedManual = expectedNeedsReview = false;
                 RememberEndpoint();
-                startup = "已清除候选版保存的线路。";
+                startup = "已清除本版保存的线路。";
             }
             catch (Exception) { startup = "无法清除已保存线路。可重试。"; }
             finally { batchEdit = false; UpdateControls(); }
@@ -717,10 +842,9 @@ namespace AntigravityRoute
             launchPending = true;
             var ticket = new PendingOperation(appliedWake);
             operation = ticket;
-            bool electronMode = electron.Checked;
-            ManagedRoute candidate = null;
-            Mutex legacyGuard = null;
             var request = verified;
+            ManagedRoute candidate = null;
+            Program.VersionGuards guards = null;
             try
             {
                 RequireCurrent(ticket);
@@ -728,9 +852,8 @@ namespace AntigravityRoute
                 if (!testLaunch)
 #endif
                 {
-                    bool exclusive;
-                    legacyGuard = new Mutex(false, "Local\\AntigravityRoute.Window", out exclusive);
-                    if (!exclusive) throw new RouteException(Fault.AppActive, "legacy_route");
+                    guards = Program.VersionGuards.Acquire(Program.StableReleaseMutex, Program.CurrentReleaseMutex,
+                        Program.DiagnosticMutex, Program.ReadingReleaseMutex);
                     candidate = new ManagedRoute(request, last, journal, (route, notice) => Ui(() =>
                     {
                         if (managed != route) return;
@@ -746,8 +869,8 @@ namespace AntigravityRoute
                             UpdateControls();
                         });
                     });
-                    candidate.LegacyWindowGuard = legacyGuard;
-                    legacyGuard = null;
+                    candidate.EarlierVersions = guards;
+                    guards = null;
                 }
                 startup = "正在验证 Google 签名并检查既有实例…";
                 UpdateControls();
@@ -777,7 +900,7 @@ namespace AntigravityRoute
                 {
                     RequireLaunchEvidence(ticket);
                     candidate.Open();
-                    candidate.App.Launch(candidate.Relay.Port, electronMode, () => RequireLaunchEvidence(ticket));
+                    candidate.App.Launch(candidate.Relay.Port, request.Electron, () => RequireLaunchEvidence(ticket));
                     managedWake = ticket.Wake;
                     Volatile.Write(ref managed, candidate);
                 }
@@ -803,7 +926,7 @@ namespace AntigravityRoute
             finally
             {
                 if (managed != candidate && candidate != null) candidate.Dispose();
-                if (legacyGuard != null) legacyGuard.Dispose();
+                if (guards != null) guards.Dispose();
                 if (operation == ticket) { operation = null; launchPending = false; }
                 ticket.Dispose();
                 UpdateControls();
@@ -900,8 +1023,13 @@ namespace AntigravityRoute
 
         void StopRoute()
         {
+            if (!ConfirmWebDiscard()) return;
+            if (webWindow != null) webWindow.Close();
             CancelOperation();
             var previous = Interlocked.Exchange(ref managed, null);
+            batchEdit = true;
+            readingIntent.Checked = browserIntent.Checked = false;
+            batchEdit = false;
             if (previous != null)
             {
                 previous.Dispose();
@@ -987,6 +1115,8 @@ namespace AntigravityRoute
             if (IsDisposed) return;
             ApplyPendingResume();
             bool edit = managed == null && !launchPending;
+            openWebDiagnosis.Enabled = managed != null && !sharing;
+            if (webWindow != null && !webWindow.IsDisposed) webWindow.RefreshWeb();
             bool proxy = protocol.SelectedIndex != (int)ProxyKind.Current;
             advancedFields.Visible = advancedOpen;
             paste.Enabled = edit;
@@ -995,7 +1125,14 @@ namespace AntigravityRoute
             frontPort.Enabled = edit && proxy && connection.SelectedIndex == FrontMode;
             forget.Enabled = hasStored;
             UpdatePrivacyControls();
-            detect.Enabled = edit && operation == null && !importBlocked;
+            detect.Enabled = edit && operation == null && !importBlocked && ProtocolConfirmed;
+            readingIntent.Enabled = browserIntent.Enabled = edit && proxy;
+            electron.Enabled = edit && proxy && !browserIntent.Checked;
+            browserState.Text = BrowserStateText(runtime: managed == null ? null : managed.Gate.Status());
+            readingIntent.Visible = browserIntent.Visible = electron.Visible = !sharing;
+            readingState.Text = sharing ? "微信阅读 · 分享时隐藏" : managed != null ? (managed.ReadingActive ? "微信阅读 · 已绑定本机 Clash" : "微信阅读 · 未开启") :
+                verified != null ? (verified.ReadingApproved ? "微信阅读 · 本轮核验通过，待启动" : "微信阅读 · 未开启") :
+                readingIntent.Checked ? "微信阅读 · 待核验并确认" : "微信阅读 · 关闭";
             launch.Enabled = detect.Enabled && verified != null && ExitGate.Fresh(last, RouteClock.Live);
             acceptInputs.Visible = importBlocked;
             acceptInputs.Enabled = edit && !sharing;
@@ -1008,7 +1145,8 @@ namespace AntigravityRoute
             confirmReply.Enabled = managed != null;
             details.Text = "诊断详情";
             routeHint.Text = DescribePath(proxy);
-            lineStatus.Text = protocol.Text + "  |  " + ObservedPath() + Environment.NewLine + DescribeExit();
+            lineStatus.Text = protocol.Text + "  |  " + ObservedPath() + Environment.NewLine +
+                readingState.Text + Environment.NewLine + browserState.Text + Environment.NewLine + DescribeExit();
             if (managed != null)
             {
                 string routeState = StatusTitle(runtime) + " · " + StatusDetail(runtime);
@@ -1022,7 +1160,7 @@ namespace AntigravityRoute
                 appStatus.Text = "Antigravity " + managed.App.Version + "  |  Google LLC" + Environment.NewLine +
                     "官方默认安装目录" + Environment.NewLine + routeState + Environment.NewLine +
                     (appText ?? "正在观察本轮进程") + Environment.NewLine +
-                    (String.IsNullOrEmpty(notices) ? "" : "最近事件  " + notices + Environment.NewLine) +
+                    (sharing || String.IsNullOrEmpty(notices) ? "" : "最近事件  " + notices + Environment.NewLine) +
                     "系统浏览器、插件、UDP/WebRTC 和系统 DNS 未覆盖。TCP 采样可能漏掉短连接。";
                 googleStatus.Text = (String.IsNullOrEmpty(managed.Log.Snapshot()) ? (managed.Log.Status ?? "尚无本轮官方日志证据") : managed.Log.Snapshot()) + Environment.NewLine + Environment.NewLine +
                     (managed.ConfirmedReply ?? "实际回复尚待用户验证") + Environment.NewLine +
@@ -1037,7 +1175,7 @@ namespace AntigravityRoute
             }
             tray.Text = "Antigravity Route · " + (runtime == null ? (launch.Enabled ? "可启动" : "待检测") : StatusTitle(runtime));
             if (showingDetails) diagnostic.Text = !sharing && localHistory.Checked ? journal.LocalSnapshot() : DiagnosticText();
-            guidance.Text = (startup ?? (journal.Limited ? "诊断日志已达到容量上限。" :
+            guidance.Text = (startup ?? (!ProtocolConfirmed ? ProtocolNeeded : null) ?? (journal.Limited ? "诊断日志已达到容量上限。" :
                 journal.Unavailable ? "诊断日志暂不可写。" :
                 "检测会查询 ipify 和 AWS。预期出口留空时只观测。IP 白名单模式可留空账号和密码。")) +
                 ((protocol.SelectedIndex == 1 || protocol.SelectedIndex == 2) && username.TextLength > 0 ?
@@ -1089,6 +1227,58 @@ namespace AntigravityRoute
             return sharing ? "收到样本" : "收到样本 · " + ExitResult.Mask(last.Samples[index]);
         }
 
+        string BrowserStateText(RouteStatus runtime)
+        {
+            const string title = "通用网页 · ";
+            if (sharing) return title + "分享时隐藏";
+#if ROUTE_PREVIEW
+            if (previewBrowserStatus != null) return previewBrowserStatus;
+#endif
+            if (managed != null)
+            {
+                if (!managed.BrowserActive) return title + "本轮未开启";
+                if (runtime.Mode == RouteMode.Paused || runtime.Mode == RouteMode.Recovering) return title + "等待复检";
+                if (runtime.Mode == RouteMode.Locked) return title + "线路已锁定";
+                return managed.BrowserStatus ?? (title + "已启用，未见新连接");
+            }
+            if (verified != null) return title + (verified.BrowserApproved ? "已绑定 Clash，待启动" :
+                browserIntent.Checked ? "本轮仅核心" : "未开启");
+            return title + (browserIntent.Checked ? "待确认 · 需已核验 Clash" : "未开启");
+        }
+
+        internal static string BrowserNotice(ReadingEvent entry)
+        {
+            switch (entry.Outcome)
+            {
+                case ReadingOutcome.Established: return (entry.Group == WebGroup.Ncbi ? "NCBI" : "通用网页") + "隧道已建立";
+                case ReadingOutcome.Rejected: return "网页前置拒绝（403）";
+                case ReadingOutcome.Authentication: return "网页前置要求认证（407）";
+                case ReadingOutcome.Timeout: return "网页建隧道超时";
+                case ReadingOutcome.IdentityChanged: return "共用前置身份变化";
+                case ReadingOutcome.IdentityUnknown: return "网页连接身份未核验";
+                case ReadingOutcome.Paused: return "网页等待复检";
+                case ReadingOutcome.Busy: return "网页连接已满";
+                case ReadingOutcome.Refused: return "网页前置拒绝回环连接";
+                default: return "网页隧道未建立";
+            }
+        }
+
+        internal static string ReadingNotice(ReadingOutcome outcome)
+        {
+            switch (outcome)
+            {
+                case ReadingOutcome.Established: return "微信隧道已建立";
+                case ReadingOutcome.Authentication: return "微信前置要求认证（407）";
+                case ReadingOutcome.Rejected: return "微信前置拒绝请求（403）";
+                case ReadingOutcome.Timeout: return "微信前置请求超时";
+                case ReadingOutcome.IdentityChanged: return "共用前置身份变化";
+                case ReadingOutcome.IdentityUnknown: return "无法核验微信前置身份";
+                case ReadingOutcome.Paused: return "微信新连接已暂停";
+                case ReadingOutcome.Busy: return "微信阅读连接已满";
+                default: return "微信隧道未建立";
+            }
+        }
+
         internal static string MessageFor(RouteException error)
         {
             string message;
@@ -1114,7 +1304,9 @@ namespace AntigravityRoute
                     "已存在官方实例。保存工作并正常退出后重试"; break;
                 case Fault.Signature: message = "官方组件签名或文件核验失败"; break;
                 case Fault.Owner: message = "进程归属未验证，暂停接入"; break;
-                case Fault.Bypass: message = "发现其他连接路径，暂停新隧道。请核对组件"; break;
+                case Fault.Bypass: message = "Antigravity 没有走 Route，直接连了" + (error.Stage == "external_tcp" ? "外网" :
+                    error.Evidence != null && error.Evidence.EndsWith("/configured_front", StringComparison.Ordinal) ? " Clash" : "其他本机程序") +
+                    "。请退出 Antigravity，确认已勾选「同时设置 Electron 代理参数」"; break;
                 case Fault.Update: message = "App 已退出或组件变更，需重新核验"; break;
                 case Fault.Stale: message = "出口证据过期，请重新检测"; break;
                 case Fault.Protocol: message = "代理或测量源返回了无效响应"; break;
@@ -1160,7 +1352,8 @@ namespace AntigravityRoute
                     e.Cancel = true;
                     if (answer == DialogResult.Yes) Hide();
                 }
-                else allowClose = true;
+                else if (ConfirmWebDiscard()) allowClose = true;
+                else e.Cancel = true;
             }
             base.OnFormClosing(e);
         }

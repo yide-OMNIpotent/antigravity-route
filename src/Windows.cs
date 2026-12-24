@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
+using System.Threading;
 
 namespace AntigravityRoute
 {
@@ -219,6 +220,13 @@ namespace AntigravityRoute
             Version = FileVersionInfo.GetVersionInfo(paths[0]).FileVersion;
         }
 
+        internal static ProcessStartInfo BuildLaunchInfo(string executable, string install, string loopbackProxy, bool electron)
+        {
+            return new ProcessStartInfo(executable) { WorkingDirectory = install, UseShellExecute = false,
+                CreateNoWindow = true, Arguments = electron ?
+                    "--proxy-server=" + loopbackProxy + " --proxy-bypass-list=localhost;127.0.0.1;[::1]" : "" };
+        }
+
         internal void Launch(int port, bool electron, Action beforeStart)
         {
             lock (sync)
@@ -227,8 +235,7 @@ namespace AntigravityRoute
                 Updated();
                 CheckExisting();
                 string proxy = "http://127.0.0.1:" + port;
-                var start = new ProcessStartInfo(paths[0]) { WorkingDirectory = Install, UseShellExecute = false,
-                    CreateNoWindow = true, Arguments = electron ? "--proxy-server=" + proxy + " --proxy-bypass-list=localhost;127.0.0.1;[::1]" : "" };
+                var start = BuildLaunchInfo(paths[0], Install, proxy, electron);
                 foreach (string key in start.EnvironmentVariables.Keys.Cast<string>().ToArray())
                     if (new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" }.Contains(key, StringComparer.OrdinalIgnoreCase))
                         start.EnvironmentVariables.Remove(key);
@@ -289,6 +296,42 @@ namespace AntigravityRoute
             }
         }
 
+        internal WebRole ObserveOwner(int pid, CancellationToken token)
+        {
+            ProcInfo rootSnapshot;
+            int sessionSnapshot;
+            Dictionary<int, ProcInfo> known;
+            if (!Monitor.TryEnter(sync)) return WebRole.NotChecked;
+            try
+            {
+                if (token.IsCancellationRequested || disposed || root == null || root.HasExited || members.Count > 256)
+                    return WebRole.NotChecked;
+                rootSnapshot = rootIdentity;
+                sessionSnapshot = session;
+                known = new Dictionary<int, ProcInfo>(members);
+            }
+            finally { Monitor.Exit(sync); }
+
+            using (var process = Process.GetProcessById(pid))
+            {
+                // Hold the client process open across observation. A stale PID alone
+                // cannot produce a verified identity; the relay also rechecks its live socket.
+                long born = process.StartTime.ToUniversalTime().Ticks;
+                string image = ProcInfo.Image(pid);
+                if (image == null || process.HasExited || token.IsCancellationRequested) return WebRole.Unknown;
+                int role = Array.FindIndex(paths, p => String.Equals(p, image, StringComparison.OrdinalIgnoreCase));
+                if (role < 0) return WebRole.Untrusted;
+                int edges = 0;
+                var owner = ResolveLineage(pid, rootSnapshot, known, ancestor =>
+                    token.IsCancellationRequested || ++edges > 12 ? null : Inspect(ancestor, sessionSnapshot, rootSnapshot.Born));
+                if (owner == null || owner.Born != born || process.HasExited || token.IsCancellationRequested)
+                    return WebRole.Unknown;
+                Updated();
+                if (token.IsCancellationRequested || process.HasExited) return WebRole.Unknown;
+                return (WebRole)((int)WebRole.Desktop + owner.Role);
+            }
+        }
+
         internal static ProcInfo ResolveLineage(int pid, ProcInfo root, IDictionary<int, ProcInfo> known, Func<int, ProcInfo> inspect)
         {
             ProcInfo first = inspect(pid);
@@ -311,6 +354,9 @@ namespace AntigravityRoute
         { return a.Pid == b.Pid && a.Born == b.Born && a.Role == b.Role; }
 
         ProcInfo Examine(int pid)
+        { return Inspect(pid, session, rootIdentity.Born); }
+
+        ProcInfo Inspect(int pid, int sessionId, long rootBorn)
         {
             if (pid <= 0) return null;
             try
@@ -321,10 +367,10 @@ namespace AntigravityRoute
                     int role = Array.FindIndex(paths, p => String.Equals(p, path, StringComparison.OrdinalIgnoreCase));
                     if (role < 0 && !String.Equals(path, SystemCommand, StringComparison.OrdinalIgnoreCase)) return null;
                     if (role >= 0 && (fingerprint[role] == null || Stamp(path) != fingerprint[role])) return null;
-                    if (process.SessionId != session || ProcInfo.User(process) != ProcInfo.CurrentUser) return null;
+                    if (process.SessionId != sessionId || ProcInfo.User(process) != ProcInfo.CurrentUser) return null;
                     // System32 cmd.exe can prove a parent edge. A negative role can never own a relay connection.
                     var info = new ProcInfo(process, role);
-                    return info.Born >= rootIdentity.Born ? info : null;
+                    return info.Born >= rootBorn ? info : null;
                 }
             }
             catch (System.ComponentModel.Win32Exception) { return null; }

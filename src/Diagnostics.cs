@@ -95,7 +95,7 @@ namespace AntigravityRoute
     sealed class DiskProfile : ProfileStore
     {
         internal static readonly string DirectoryPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AntigravityRoute-RC");
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AntigravityRoute-Browser");
         static readonly string Pathname = Path.Combine(DirectoryPath, "route.dat");
 
         protected override byte[] ReadBytes()

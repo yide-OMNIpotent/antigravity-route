@@ -48,6 +48,7 @@ namespace AntigravityRoute
         internal readonly int Code;
         internal readonly string Stage;
         internal string Evidence;
+        internal bool IdentityChanged;
         internal int RetryAfterSeconds;
         internal ReplyProgress Progress;
         internal long Elapsed, StageElapsed;
@@ -139,9 +140,11 @@ namespace AntigravityRoute
 
     sealed class Upstream
     {
+        internal string ProviderHost { get { return config.Host; } }
         readonly RouteConfig config;
 #if ROUTE_TEST
         readonly Func<TcpClient, string, int, Task> testDial;
+        internal Action TestRetryWaiting;
 #endif
         readonly FrontProxy front;
         readonly FrontSnapshot pinned;
@@ -164,24 +167,30 @@ namespace AntigravityRoute
 #endif
         }
 
-        internal async Task<Tunnel> OpenTunnelAsync(string target, int port, CancellationToken token, bool retry = false)
+        internal async Task<Tunnel> OpenTunnelAsync(string target, int port, CancellationToken token, bool retry = false, Action ensure = null)
         {
-            try { return await OpenOnceAsync(target, port, token).ConfigureAwait(false); }
+            try { return await OpenOnceAsync(target, port, token, ensure).ConfigureAwait(false); }
             catch (RouteException e)
             {
                 if (!retry || (e.Fault != Fault.Timeout && e.Fault != Fault.Io && e.Fault != Fault.Refused)) throw;
             }
+            if (ensure != null) ensure();
+#if ROUTE_TEST
+            if (TestRetryWaiting != null) TestRetryWaiting();
+#endif
             await Task.Delay(250, token).ConfigureAwait(false);
-            try { return await OpenOnceAsync(target, port, token).ConfigureAwait(false); }
+            try { return await OpenOnceAsync(target, port, token, ensure).ConfigureAwait(false); }
             catch (RouteException e) { e.Attempt = 2; throw; }
         }
 
-        async Task<Tunnel> OpenOnceAsync(string target, int port, CancellationToken token)
+        async Task<Tunnel> OpenOnceAsync(string target, int port, CancellationToken token, Action ensure)
         {
+            if (ensure != null) ensure();
             token.ThrowIfCancellationRequested();
             var client = new TcpClient(AddressFamily.InterNetwork);
             var step = new HandshakeStep("provider_tcp");
             bool established = false;
+            Stream stream = null;
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (timeout.Token.Register(client.Close))
             {
@@ -192,7 +201,7 @@ namespace AntigravityRoute
                     if (config.Kind == ProxyKind.Current)
                     {
                         step.Enter("current_connect");
-                        await Dial(client, target, port, timeout.Token).ConfigureAwait(false);
+                        await Dial(client, target, port, timeout.Token, ensure).ConfigureAwait(false);
                     }
                     else if (config.Front != 0)
                     {
@@ -206,42 +215,55 @@ namespace AntigravityRoute
                         }
                         if (evidence != null) evidence("front_owner", owner.Summary);
                         step.Enter("front_tcp");
-                        await Dial(client, "127.0.0.1", config.Front, timeout.Token).ConfigureAwait(false);
+                        await Dial(client, "127.0.0.1", config.Front, timeout.Token, ensure).ConfigureAwait(false);
                         step.Enter("front_peer");
                         await front.VerifyConnected(client, owner, timeout.Token).ConfigureAwait(false);
                         if (evidence != null) evidence("front_peer", "verified");
                     }
-                    else await Dial(client, config.Host, config.Port, timeout.Token).ConfigureAwait(false);
+                    else await Dial(client, config.Host, config.Port, timeout.Token, ensure).ConfigureAwait(false);
 
-                    Stream stream = client.GetStream();
+                    stream = client.GetStream();
                     if (config.Kind != ProxyKind.Current)
                     {
                         if (config.Front != 0)
                         {
-                            await Wire.Connect(stream, config.Host, config.Port, "", "", "front_connect_reply", timeout.Token, step).ConfigureAwait(false);
+                            await Wire.Connect(stream, config.Host, config.Port, "", "", "front_connect_reply", timeout.Token, step, ensure).ConfigureAwait(false);
                         }
                         if (config.Kind == ProxyKind.Https)
                         {
                             step.Enter("provider_tls");
+                            if (ensure != null) ensure();
+                            timeout.Token.ThrowIfCancellationRequested();
                             stream = await Wire.Tls(stream, config.Host, step.Stage).ConfigureAwait(false);
                         }
 
                         if (config.Kind == ProxyKind.Socks5)
-                            await Wire.Socks(stream, target, port, config.User, config.Password, timeout.Token, step).ConfigureAwait(false);
+                            await Wire.Socks(stream, target, port, config.User, config.Password, timeout.Token, step, ensure).ConfigureAwait(false);
                         else
-                            await Wire.Connect(stream, target, port, config.User, config.Password, "provider_connect_reply", timeout.Token, step).ConfigureAwait(false);
+                            await Wire.Connect(stream, target, port, config.User, config.Password, "provider_connect_reply", timeout.Token, step, ensure).ConfigureAwait(false);
                     }
+                    if (ensure != null) ensure();
                     timeout.Token.ThrowIfCancellationRequested();
                     established = true;
                     return new Tunnel(client, stream);
                 }
                 catch (Exception e) { throw step.Describe(e, token, timeout.Token, "route_budget"); }
-                finally { if (!established) client.Close(); }
+                finally
+                {
+                    if (!established)
+                    {
+                        client.Close();
+                        if (stream != null)
+                            try { stream.Dispose(); }
+                            catch (IOException) { }
+                    }
+                }
             }
         }
 
-        async Task Dial(TcpClient client, string host, int port, CancellationToken token)
+        async Task Dial(TcpClient client, string host, int port, CancellationToken token, Action ensure)
         {
+            if (ensure != null) ensure();
             token.ThrowIfCancellationRequested();
 #if ROUTE_TEST
             if (testDial != null) { await testDial(client, host, port).ConfigureAwait(false); return; }
@@ -263,6 +285,8 @@ namespace AntigravityRoute
             var allowed = addresses.Where(ip => ip.AddressFamily == AddressFamily.InterNetwork &&
                 (front ? ip.Equals(IPAddress.Loopback) : AddressRules.Public(ip))).ToArray();
             if (allowed.Length == 0) throw new RouteException(Fault.Target, "dns_address");
+            if (ensure != null) ensure();
+            token.ThrowIfCancellationRequested();
             await client.ConnectAsync(allowed, port).ConfigureAwait(false);
         }
     }
@@ -363,9 +387,11 @@ namespace AntigravityRoute
             return status;
         }
 
-        internal static async Task Connect(Stream stream, string target, int port, string user, string password, string stage, CancellationToken token, HandshakeStep step = null)
+        internal static async Task Connect(Stream stream, string target, int port, string user, string password, string stage, CancellationToken token, HandshakeStep step = null, Action ensure = null)
         {
             if (step != null) step.Enter(stage);
+            if (ensure != null) ensure();
+            token.ThrowIfCancellationRequested();
             string authority = target + ":" + port;
             string auth = user == "" ? "" : "Proxy-Authorization: Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password)) + "\r\n";
             await Write(stream, "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n" + auth + "\r\n", token).ConfigureAwait(false);
@@ -375,10 +401,12 @@ namespace AntigravityRoute
                 throw new RouteException(stage.StartsWith("front_connect", StringComparison.Ordinal) ? Fault.FrontConnect : Fault.Target, stage, status);
         }
 
-        internal static async Task Socks(Stream stream, string target, int port, string user, string password, CancellationToken token, HandshakeStep step)
+        internal static async Task Socks(Stream stream, string target, int port, string user, string password, CancellationToken token, HandshakeStep step, Action ensure = null)
         {
             step.Enter("socks_method_reply");
             byte method = user == "" ? (byte)0 : (byte)2;
+            if (ensure != null) ensure();
+            token.ThrowIfCancellationRequested();
             await Write(stream, new byte[] { 5, 1, method }, token).ConfigureAwait(false);
             byte[] reply = await Read(stream, 2, token, step).ConfigureAwait(false);
             if (reply[0] != 5) throw new RouteException(Fault.Protocol, step.Stage, reply[0]);
@@ -388,6 +416,8 @@ namespace AntigravityRoute
                 step.Enter("socks_auth_reply");
                 var name = Encoding.UTF8.GetBytes(user);
                 var secret = Encoding.UTF8.GetBytes(password);
+                if (ensure != null) ensure();
+                token.ThrowIfCancellationRequested();
                 await Write(stream, new byte[] { 1, (byte)name.Length }.Concat(name).Concat(new byte[] { (byte)secret.Length }).Concat(secret).ToArray(), token).ConfigureAwait(false);
                 reply = await Read(stream, 2, token, step).ConfigureAwait(false);
                 if (reply[0] != 1) throw new RouteException(Fault.Protocol, step.Stage, reply[0]);
@@ -395,6 +425,8 @@ namespace AntigravityRoute
             }
             step.Enter("socks_connect_reply");
             byte[] host = Encoding.ASCII.GetBytes(target);
+            if (ensure != null) ensure();
+            token.ThrowIfCancellationRequested();
             await Write(stream, new byte[] { 5, 1, 0, 3, (byte)host.Length }.Concat(host).Concat(new byte[] { (byte)(port >> 8), (byte)port }).ToArray(), token).ConfigureAwait(false);
             reply = await Read(stream, 4, token, step).ConfigureAwait(false);
             if (reply[0] != 5 || reply[2] != 0) throw new RouteException(Fault.Protocol, step.Stage);

@@ -1,9 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.1.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.1.4.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
 [assembly: System.Reflection.AssemblyInformationalVersion(AntigravityRoute.Program.Version)]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
@@ -11,7 +12,40 @@ namespace AntigravityRoute
 {
     static class Program
     {
-        internal const string Version = "0.1.4-rc.2";
+        internal const string Version = "2.0";
+        internal const string WindowMutex = @"Local\AntigravityRoute.Browser.Window";
+        internal const string ReadingReleaseMutex = @"Local\AntigravityRoute.Reading.Window";
+        internal const string DiagnosticMutex = @"Local\AntigravityRoute.WebDiagnostics.Window";
+        internal const string CurrentReleaseMutex = @"Local\AntigravityRoute.RC.Window";
+        internal const string StableReleaseMutex = @"Local\AntigravityRoute.Window";
+
+        internal sealed class VersionGuards : IDisposable
+        {
+            readonly List<Mutex> handles = new List<Mutex>();
+
+            internal static VersionGuards Acquire(params string[] names)
+            {
+                var guards = new VersionGuards();
+                try
+                {
+                    foreach (string name in names)
+                    {
+                        bool exclusive;
+                        var handle = new Mutex(false, name, out exclusive);
+                        guards.handles.Add(handle);
+                        if (!exclusive) throw new RouteException(Fault.AppActive, "legacy_route");
+                    }
+                    return guards;
+                }
+                catch { guards.Dispose(); throw; }
+            }
+
+            public void Dispose()
+            {
+                foreach (var handle in handles) handle.Dispose();
+                handles.Clear();
+            }
+        }
 
         [STAThread]
         static int Main(string[] args)
@@ -31,8 +65,8 @@ namespace AntigravityRoute
 #else
             if (args.Length != 0) return 2;
             bool first;
-            using (var mutex = new Mutex(true, "Local\\AntigravityRoute.RC.Window", out first))
-            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\AntigravityRoute.RC.Activate"))
+            using (var mutex = new Mutex(true, WindowMutex, out first))
+            using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\AntigravityRoute.Browser.Activate"))
             {
                 if (!first) { signal.Set(); return 0; }
                 Application.EnableVisualStyles();

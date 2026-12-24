@@ -48,6 +48,8 @@ namespace AntigravityRoute
         internal const long Lifetime = 90000;
         readonly RouteClock clock;
         readonly object sync = new object();
+        internal object Sync { get { return sync; } }
+        internal event Action<bool> Revoked;
         readonly Queue<GateEvent> events = new Queue<GateEvent>();
         long lastTick, due, epoch, sequence, incidentStart, firstMatch, lastManual = -5000;
         DateTime last, since;
@@ -131,6 +133,8 @@ namespace AntigravityRoute
         {
             events.Enqueue(new GateEvent { Kind = kind, Status = Read(), Time = clock.Utc,
                 Duration = incident == null ? 0 : Math.Max(0, clock.Now - incidentStart) });
+            if (Revoked != null && (kind == "paused" || kind == "power_resume" || kind == "locked" || kind == "stopped"))
+                Revoked(kind == "locked" || kind == "stopped");
         }
 
         internal GateEvent[] Drain()
@@ -153,6 +157,12 @@ namespace AntigravityRoute
                 return epoch;
             }
         }
+
+        internal bool MayContinue(long generation)
+        { lock (sync) { Tick(); return Open && generation == epoch; } }
+
+        internal void CountRevokedRequest()
+        { lock (sync) if (InPause) denied++; }
 
         internal ProbeRound TryStart()
         {

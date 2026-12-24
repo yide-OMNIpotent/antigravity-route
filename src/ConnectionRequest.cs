@@ -10,9 +10,26 @@ namespace AntigravityRoute
         internal readonly RouteConfig Config;
         internal readonly ConnectionMode Mode;
         internal readonly FrontSnapshot Front;
+        internal readonly bool ReadingApproved, BrowserApproved, Electron;
 
-        internal ConnectionRequest(RouteConfig config, ConnectionMode mode, FrontSnapshot front)
-        { Config = config; Mode = mode; Front = front; }
+        internal ConnectionRequest(RouteConfig config, ConnectionMode mode, FrontSnapshot front,
+            bool readingApproved = false, bool browserApproved = false, bool electron = false)
+        {
+            Config = config; Mode = mode; Front = front;
+            if ((readingApproved || browserApproved) && !CanBindReading)
+                throw new RouteException(Fault.Input, "reading_front");
+            if (browserApproved && !electron) throw new RouteException(Fault.Input, "browser_electron");
+            ReadingApproved = readingApproved;
+            BrowserApproved = browserApproved;
+            Electron = electron;
+        }
+
+        internal bool CanBindReading
+        { get { return Config.Kind != ProxyKind.Current && Front != null && Front.Verdict == FrontVerdict.Verified &&
+            Front.Proof != null && Front.Port > 1 && Config.Front == Front.Port; } }
+
+        internal ConnectionRequest WithAccess(bool reading, bool browser, bool electron)
+        { return new ConnectionRequest(Config, Mode, Front, reading, browser, electron); }
 
         internal static int SelectPort(ConnectionMode mode, int fixedPort, FrontDiscovery discovery)
         {

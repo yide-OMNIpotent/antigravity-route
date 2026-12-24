@@ -234,15 +234,24 @@ namespace AntigravityRoute
             Field(0, 3, "预期公网 IPv4", expected); Field(1, 3, "Clash 混合端口", frontPort);
             remember.Text = "验证成功后记住线路与凭据";
             electron.Text = "同时设置 Electron 代理参数";
-            remember.AutoSize = electron.AutoSize = true;
-            remember.Margin = electron.Margin = new Padding(4, 10, 4, 2);
+            // Without it the client follows the Windows proxy or connects directly, and the session locks.
+            electron.Checked = true;
+            readingIntent.Text = "微信阅读（仅本次会话）";
+            browserIntent.Text = "通用网页浏览（仅本次会话）";
+            readingIntent.CheckedChanged += (s, e) => AccessOptionsChanged();
+            browserIntent.CheckedChanged += (s, e) => BrowserOptionChanged();
+            electron.CheckedChanged += (s, e) => AccessOptionsChanged();
+            remember.AutoSize = electron.AutoSize = readingIntent.AutoSize = browserIntent.AutoSize = true;
+            remember.Margin = electron.Margin = readingIntent.Margin = browserIntent.Margin = new Padding(4, 10, 4, 2);
             advancedFields.Controls.Add(remember, 0, 4); advancedFields.SetColumnSpan(remember, 2);
             advancedFields.Controls.Add(electron, 0, 5); advancedFields.SetColumnSpan(electron, 2);
-            StyleText(routeHint, 9, false, ContentAlignment.MiddleLeft);
-            StyleText(guidance, 9, false, ContentAlignment.MiddleLeft);
-            foreach (var entry in new[] { routeHint, guidance })
+            advancedFields.Controls.Add(readingIntent, 0, 6); advancedFields.SetColumnSpan(readingIntent, 2);
+            advancedFields.Controls.Add(browserIntent, 0, 7); advancedFields.SetColumnSpan(browserIntent, 2);
+            int row = 8;
+            foreach (var entry in new[] { readingState, browserState, routeHint, guidance })
             {
-                advancedFields.Controls.Add(entry, 0, advancedFields.Controls.Contains(routeHint) ? 7 : 6);
+                StyleText(entry, 9, false, ContentAlignment.MiddleLeft);
+                advancedFields.Controls.Add(entry, 0, row++);
                 advancedFields.SetColumnSpan(entry, 2);
             }
             scroll.Controls.Add(advancedFields);
@@ -287,8 +296,13 @@ namespace AntigravityRoute
             var events = new Panel { Dock = DockStyle.Fill };
             localHistory.Dock = DockStyle.Bottom;
             localHistory.CheckedChanged += (s, e) => { if (initialized) UpdateControls(); };
+            SetAction(openWebDiagnosis, "网页读取诊断", (s, e) => { if (liveWindow) OpenWebDiagnosis(); });
+            openWebDiagnosis.Dock = DockStyle.Bottom;
+            openWebDiagnosis.Height = 38;
+            openWebDiagnosis.Enabled = false;
             events.Controls.Add(diagnostic);
             events.Controls.Add(localHistory);
+            events.Controls.Add(openWebDiagnosis);
             AddTab("近期事件", events);
             panels.Controls.Add(status, 0, 1);
             SetAction(confirmReply, "记录已收到完整回复", (s, e) => { if (liveWindow) ConfirmReply(); });
@@ -451,11 +465,12 @@ namespace AntigravityRoute
             routeHint.MaximumSize = guidance.MaximumSize = new Size(wrap, 0);
             foreach (Control slot in homePage.Controls[0].Controls) slot.MaximumSize = new Size(Math.Max(100, ClientSize.Width - 42), 0);
             subline.ForeColor = AeroArt.Muted;
-            subline.Text = active ? StatusDetail(runtime) : (startup ?? (canStart ? "ipify 与 AWS 的出口地址一致" :
+            subline.Text = active ? StatusDetail(runtime) : (startup ?? (!ProtocolConfirmed ? ProtocolNeeded : null) ?? (canStart ? "ipify 与 AWS 的出口地址一致" :
                 runtime != null && runtime.Mode == RouteMode.Stopped ? "重新检测后可启动。" :
                 detected ? DescribeExit().Split(new[] { Environment.NewLine }, StringSplitOptions.None)[0] : "在接入设置中粘贴或填写供应商资料。"));
             providerValue.Text = protocol.SelectedIndex == UnconfirmedProtocol ? "待确认协议" : protocol.Text;
-            pathValue.Text = ObservedPath();
+            pathValue.Text = ObservedPath() + (sharing ? "" : Environment.NewLine + readingState.Text +
+                Environment.NewLine + browserState.Text);
             exitValue.Text = result == null ? "尚无样本" : result.Count + "/2 样本 · " +
                 (result.State == ExitState.Match ? (issue && runtime.Mode != RouteMode.Fluctuating ? "上轮符合预期" : "符合预期") :
                     result.State == ExitState.Confirm ? "一致，待核对" :
