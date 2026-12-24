@@ -1,4 +1,4 @@
-﻿Antigravity Route 0.1.4-rc.2  |  Windows x64
+Antigravity Route 2.0  |  Windows x64
 
 Independent launcher for Google Antigravity. This release has a Chinese interface.
 No proxy service or Google account is included. The executable is unsigned.
@@ -13,6 +13,8 @@ No proxy service or Google account is included. The executable is unsigned.
 4. Select the provider's protocol and enter the expected public IPv4. A blank expected
    address permits observation only. Check the proposed connection path before confirming.
    If supported, prefer HTTPS CONNECT. Do not assume port 443 implies TLS.
+   Keep 同时设置 Electron 代理参数 (also set the Electron proxy) ticked. Without it the
+   desktop app bypasses Route and the session locks.
 5. Click 检测线路 (Check route). Wait for 符合预期 (matches expected address).
    2/2 counts samples only. Click 启动 Antigravity and sign in to the official client.
 6. Keep Route running. To quit normally, save work and exit Antigravity first.
@@ -25,3 +27,29 @@ resolve the cause, then check again. Review failed requests before resending the
 
 Read PRIVACY.md before use. Avoid sharing credentials, raw logs or login URLs.
 Use 开启分享模式 to mask private fields before sharing your screen.
+
+Settings saved by V1.0 (first published as 0.1.4-rc.2) are not carried over. Enter
+the route again the first time you use this version. See the Chinese web diagnosis guide in the repository for the 80-second passive observation window and anonymous export.
+
+Optional WeChat reading
+- In Connection settings, select 微信阅读（仅本次会话）, then check the route and
+  explicitly confirm the reading path. A verified local Clash front is required.
+  Without one, select core-only for the session or adjust the settings.
+- Only new tunnels to mp.weixin.qq.com:443 from a verified client role qualify.
+  Core traffic and its exit checks keep the fixed ISP. Clash chooses the reading
+  exit using its existing rules. No ISP authentication is sent to the reading front.
+- A local tunnel success does not verify the page, article body or a model reply.
+  Stopping or restarting clears the optional reading selection.
+
+
+Optional built-in browsing
+Enable 通用网页浏览（仅本次会话） before checking. This mode always sets the
+Electron proxy option. Use a verified Clash front, approve desktop-process access
+for the session, and start only after two exit samples match. Clash
+resolves names and chooses egress. Ensure it rejects private destinations
+including re-resolution. The permission may cover desktop background
+traffic. Core traffic keeps its fixed ISP path. WeChat has its own switch.
+A CONNECT 200 confirms a tunnel. Verify actual pages separately. Stop
+forwarding to revoke the session grants. Google sign-in and googleapis.com
+hosts are never handed to Clash. Other Google hosts outside the core list are,
+so one account may show a second exit IP.
