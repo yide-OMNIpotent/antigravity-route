@@ -472,7 +472,7 @@ namespace AntigravityRoute
             pathValue.Text = ObservedPath() + (sharing ? "" : Environment.NewLine + readingState.Text +
                 Environment.NewLine + browserState.Text);
             exitValue.Text = result == null ? "尚无样本" : result.Count + "/2 样本 · " +
-                (result.State == ExitState.Match ? (issue && runtime.Mode != RouteMode.Fluctuating ? "上轮符合预期" : "符合预期") :
+                (result.State == ExitState.Match || (active && result.Enough) ? (issue && runtime.Mode != RouteMode.Fluctuating ? "上轮符合预期" : "符合预期") :
                     result.State == ExitState.Confirm ? "一致，待核对" :
                     result.State == ExitState.Mismatch ? "不一致" : result.State == ExitState.Family ? "地址族不符" : "观测不足");
             scene.Visible = !issue || ClientSize.Height >= 550;

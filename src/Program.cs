@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.2.0.0")]
 [assembly: System.Reflection.AssemblyInformationalVersion(AntigravityRoute.Program.Version)]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
 
@@ -12,7 +12,7 @@ namespace AntigravityRoute
 {
     static class Program
     {
-        internal const string Version = "2.0";
+        internal const string Version = "2.2";
         internal const string WindowMutex = @"Local\AntigravityRoute.Browser.Window";
         internal const string ReadingReleaseMutex = @"Local\AntigravityRoute.Reading.Window";
         internal const string DiagnosticMutex = @"Local\AntigravityRoute.WebDiagnostics.Window";

@@ -234,7 +234,7 @@ namespace AntigravityRoute
             int phase = Phase(clock.Now - run.Start);
             lock (sync) if (run == active && phase >= 0)
             {
-                if (result.State == ExitState.Match && !result.HardFailure) run.ExitMatch[phase]++;
+                if (result.Enough) run.ExitMatch[phase]++;
                 else run.ExitOther[phase]++;
             }
         }

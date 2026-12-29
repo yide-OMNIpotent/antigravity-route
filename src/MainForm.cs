@@ -137,7 +137,7 @@ namespace AntigravityRoute
                             {
                                 if (request.Mode == ConnectionMode.Automatic)
                                     request.ValidateAutomaticPath(FrontDiscovery.Read());
-                                result = await Monitor.Check(probe.Token, i => Gate.ProbeSource(round, i)).ConfigureAwait(false);
+                                result = await Monitor.Check(probe.Token, i => Gate.ProbeSource(round, i), () => Gate.Confirm(round)).ConfigureAwait(false);
                             }
                             catch (RouteException e) { Halt(e); return; }
                             catch (OperationCanceledException) { Gate.Abandon(round); continue; }
@@ -968,7 +968,7 @@ namespace AntigravityRoute
                 {
                     if (managed == route && route.Failure == null)
                     {
-                        if (e.Fault == Fault.Bypass || e.Fault == Fault.Update || e.Stage == "app_unassociated") route.Halt(e);
+                        if (e.Fault == Fault.Bypass || e.Fault == Fault.Update) route.Halt(e);
                         else appText = "本轮进程监视暂不可用。 " + MessageFor(e);
                         journal.Failure(route.Config.Id, e);
                     }
@@ -1202,13 +1202,13 @@ namespace AntigravityRoute
             if (state.Fault != null) return MessageFor(state.Fault) + "。停止后重新检测。";
             string next = state.Probing ? "正在核验 " + (state.Source == 0 ? "ipify" : "AWS") + " · " + state.ProbeAge / 1000 + " 秒" :
                 (state.Next == 0 ? "即将复检" : "下次复检 " + (state.Next + 999) / 1000 + " 秒后");
-            string when = "上次完整匹配 " + state.Age / 1000 + " 秒前";
+            string when = "上次匹配 " + state.Age / 1000 + " 秒前";
             if (state.Mode == RouteMode.Paused) return (state.Cause == "power_resume" ? "系统唤醒" : "出口证据已过期") +
-                "。已建立连接继续。" + when + " · " + next;
+                "。已建立连接继续，新请求先等待恢复。" + when + " · " + next;
             if (state.Mode == RouteMode.Recovering) return "连续通过 " + state.Streak + "/2 轮 · " + when + " · " + next;
             if (state.Mode == RouteMode.Fluctuating) return "仍可转发 · " + when + " · " + next;
             if (state.SinceRecovery >= 0 && state.SinceRecovery < 15000)
-                return "暂停 " + state.RecoveryDuration / 1000 + " 秒，拒绝 " + state.RecoveredDenials + " 条新连接。请确认后再重发失败消息。";
+                return "暂停 " + state.RecoveryDuration / 1000 + " 秒，" + (state.RecoveredDenials == 0 ? "没有拒绝新连接。如有消息失败，请确认后再重发。" : "拒绝 " + state.RecoveredDenials + " 条新连接。请确认后再重发失败消息。");
             return when + " · " + next;
         }
 
@@ -1216,7 +1216,7 @@ namespace AntigravityRoute
         {
             if (last == null) return startup ?? "等待检测。未指定预期地址时，结果只供核对。";
             string[] states = { "两源一致 · 待核对预期出口", "两源符合预期", "出口不一致", "观测不足", "地址族不一致" };
-            return states[(int)last.State] + "  |  样本 " + last.Count + "/2" + Environment.NewLine +
+            return (managed != null && last.Enough && last.Count < 2 ? "单源符合预期，继续转发" : states[(int)last.State]) + "  |  样本 " + last.Count + "/2" + Environment.NewLine +
                 "ipify  " + ShowSource(0) + Environment.NewLine + "AWS  " + ShowSource(1);
         }
 

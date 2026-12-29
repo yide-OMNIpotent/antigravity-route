@@ -72,6 +72,10 @@ namespace AntigravityRoute
         bool InPause { get { return mode == RouteMode.Paused || mode == RouteMode.Recovering || mode == RouteMode.Locked; } }
         bool Open { get { return mode == RouteMode.Running || mode == RouteMode.Fluctuating; } }
 
+        // A pause that later rounds can lift. A lock is not.
+        internal bool Waiting
+        { get { lock (sync) { Tick(); return mode == RouteMode.Paused || mode == RouteMode.Recovering; } } }
+
         internal void Start()
         {
             lock (sync)
@@ -179,6 +183,19 @@ namespace AntigravityRoute
         internal void ProbeSource(ProbeRound round, int index)
         { lock (sync) if (Object.ReferenceEquals(round, active)) source = index; }
 
+        // The expected exit has just been seen. This counts at once while the other source is still being asked;
+        // a pause is lifted by complete rounds only.
+        internal void Confirm(ProbeRound round)
+        {
+            lock (sync)
+            {
+                Tick();
+                if (!Open || !Object.ReferenceEquals(round, active) || round.Id <= invalidThrough) return;
+                lastTick = clock.Now;
+                last = clock.Utc;
+            }
+        }
+
         internal bool Trigger()
         {
             lock (sync)
@@ -225,15 +242,15 @@ namespace AntigravityRoute
                     Lock(failure ?? new RouteException(Fault.Io, "hard_probe"));
                     return true;
                 }
-                if (value.State != ExitState.Match || now - value.Monotonic >= Lifetime || value.Monotonic < round.Start || value.Monotonic > now)
+                if (!value.Enough || now - value.Monotonic >= Lifetime || value.Monotonic < round.Start || value.Monotonic > now)
                 {
                     failures++;
                     streak = 0;
                     recentFailure = String.Join("/", value.Failures.Select((e, i) => e == null ? "" :
                         (i == 0 ? "ipify_" : "aws_") + e.Fault + "_" + e.Stage).Where(s => s.Length > 0));
                     mode = InPause ? RouteMode.Paused : RouteMode.Fluctuating;
-                    long retryAfter = value.Failures.Where(e => e != null).Select(e => (long)e.RetryAfterSeconds * 1000).DefaultIfEmpty(0).Max();
-                    due = now + Math.Max(retryAfter, failures == 1 ? 5000 : failures == 2 ? 10000 : 30000);
+                    long retryAfter = value.Failures.Where(e => e != null).Select(e => (long)e.RetryAfterSeconds * 1000).DefaultIfEmpty(0).Min();
+                    due = now + Math.Max(retryAfter, failures == 1 ? 5000 : 10000);
                     return true;
                 }
                 last = value.Time;

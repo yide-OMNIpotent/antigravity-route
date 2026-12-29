@@ -385,6 +385,43 @@ namespace AntigravityRoute
             lock (sync) counts[role]++;
         }
 
+        // Applies the bypass rules to one role from a fixed snapshot, and returns its count of local client connections.
+        // Strangers run the official program but have no lineage to this session, such as a script the client started
+        // through PowerShell. The relay refuses them, so on their own they are no reason to cut every connection.
+        // Their traffic is held to the same rules, and one that leaves the route still locks it.
+        internal static int CheckTraffic(int role, TcpRow[] all, HashSet<int> verified, HashSet<int>[] strangers,
+            Func<int, bool> resolves, int proxyPort, int frontPort)
+        {
+            var listening = all.Where(r => r.State == 2 && r.Pid != 0).ToLookup(r => r.LocalPort);
+            int ipc = 0;
+            foreach (TcpRow row in all.Where(r => (verified.Contains(r.Pid) || strangers[role].Contains(r.Pid)) && r.State >= 3 && r.State <= 8 &&
+                r.RemotePort != 0 && !listening[r.LocalPort].Any(l => l.Pid == r.Pid)))
+            {
+                if (!AddressRules.Loopback(row.Remote)) throw new RouteException(Fault.Bypass, "external_tcp", role) { Evidence = "role" + role + "/tcp" + row.State + "/external" };
+                if (row.RemotePort == proxyPort) continue;
+                var remoteOwners = listening[row.RemotePort].Where(l => l.Local.Equals(row.Remote) ||
+                    l.Local.Equals(IPAddress.Any) || l.Local.Equals(IPAddress.IPv6Any)).ToArray();
+                if (remoteOwners.Any(l => resolves(l.Pid) || strangers.Any(s => s.Contains(l.Pid)))) ipc++;
+                else if (remoteOwners.Length > 0) throw new RouteException(Fault.Bypass, "other_loopback_listener", role) { Evidence = "role" + role + "/tcp" + row.State + (row.RemotePort == frontPort && frontPort != 0 ? "/configured_front" : "/other_listener") };
+            }
+            return ipc;
+        }
+
+        // A process that cannot be read is reported after every other one has been checked, so it cannot hide a bypass.
+        internal static bool IsStranger(Func<string> image, Func<long> started, Func<bool> exited, string official, long rootBorn,
+            ref Exception unreadable)
+        {
+            try { return String.Equals(image(), official, StringComparison.OrdinalIgnoreCase) && started() >= rootBorn; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception e)
+            {
+                try { if (exited()) return false; }
+                catch (System.ComponentModel.Win32Exception) { }
+                unreadable = e;
+                return false;
+            }
+        }
+
         internal int BackendPid { get; private set; }
         internal long BackendBorn { get; private set; }
 
@@ -396,48 +433,43 @@ namespace AntigravityRoute
                 if (root.HasExited) throw new RouteException(Fault.Update, "app_exited");
                 Updated();
                 var all = TcpTable.Rows().ToArray();
-                var listening = all.Where(r => r.State == 2 && r.Pid != 0).ToLookup(r => r.LocalPort);
-                var lines = new List<string>();
+                Exception unreadable = null;
+                var verified = new List<ProcInfo>[Names.Length];
+                var strangers = new HashSet<int>[Names.Length];
                 for (int role = 0; role < Names.Length; role++)
                 {
-                    var processes = new List<ProcInfo>();
+                    verified[role] = new List<ProcInfo>();
+                    strangers[role] = new HashSet<int>();
                     foreach (var process in Process.GetProcessesByName(Names[role]))
                     using (process)
                     {
                         var identity = Resolve(process.Id, false);
-                        if (identity != null) processes.Add(identity);
+                        if (identity != null) verified[role].Add(identity);
                         else
                         {
-                            try
-                            {
-                                if (String.Equals(process.MainModule.FileName, paths[role], StringComparison.OrdinalIgnoreCase) &&
-                                    process.StartTime.ToUniversalTime().Ticks >= rootIdentity.Born)
-                                    throw new RouteException(Fault.Owner, "app_unassociated", role);
-                            }
-                            catch (InvalidOperationException) { }
+                            if (IsStranger(() => process.MainModule.FileName, () => process.StartTime.ToUniversalTime().Ticks,
+                                () => process.HasExited, paths[role], rootIdentity.Born, ref unreadable)) strangers[role].Add(process.Id);
                         }
                     }
+                }
 
+                var lines = new List<string>();
+                for (int role = 0; role < Names.Length; role++)
+                {
+                    var processes = verified[role];
                     if (role == 1 && processes.Count > 0)
                     {
                         var backend = processes.OrderByDescending(p => p.Born).First();
                         BackendPid = backend.Pid;
                         BackendBorn = backend.Born;
                     }
-                    int ipc = 0;
-                    foreach (TcpRow row in all.Where(r => processes.Any(p => p.Pid == r.Pid) && r.State >= 3 && r.State <= 8 &&
-                        r.RemotePort != 0 && !listening[r.LocalPort].Any(l => l.Pid == r.Pid)))
-                    {
-                        if (!AddressRules.Loopback(row.Remote)) throw new RouteException(Fault.Bypass, "external_tcp", role) { Evidence = "role" + role + "/tcp" + row.State + "/external" };
-                        if (row.RemotePort == proxyPort) continue;
-                        var remoteOwners = listening[row.RemotePort].Where(l => l.Local.Equals(row.Remote) ||
-                            l.Local.Equals(IPAddress.Any) || l.Local.Equals(IPAddress.IPv6Any)).ToArray();
-                        if (remoteOwners.Any(l => Resolve(l.Pid, false) != null)) ipc++;
-                        else if (remoteOwners.Length > 0) throw new RouteException(Fault.Bypass, "other_loopback_listener", role) { Evidence = "role" + role + "/tcp" + row.State + (row.RemotePort == frontPort && frontPort != 0 ? "/configured_front" : "/other_listener") };
-                    }
+                    int ipc = CheckTraffic(role, all, new HashSet<int>(processes.Select(p => p.Pid)), strangers,
+                        pid => Resolve(pid, false) != null, proxyPort, frontPort);
                     string ids = processes.Count == 0 ? "未观测到进程" : "已核验 " + processes.Count + " 个进程";
+                    if (strangers[role].Count > 0) ids += "，另有 " + strangers[role].Count + " 个来源未核验，不予转发";
                     lines.Add(Display[role] + " " + ids + "  |  转发 " + counts[role] + "  |  IPC " + ipc);
                 }
+                if (unreadable != null) throw unreadable;
                 return String.Join(Environment.NewLine, lines);
             }
         }

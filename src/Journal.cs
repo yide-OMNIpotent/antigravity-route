@@ -211,7 +211,7 @@ namespace AntigravityRoute
             else if (stage == "route_selected") ShareEvent(config.Id, "route", "selected", 0, 0);
             string line = RouteLine(config, source, stage, result, count, error);
             bool repeat = error == null && ((stage == "front_owner" && result.StartsWith("verified/", StringComparison.Ordinal)) ||
-                stage == "front_peer" || result == "sample" || (stage == "exit_compare" && result == "Match"));
+                stage == "front_peer" || stage == "line_retry" || result == "sample" || (stage == "exit_compare" && result == "Match"));
             AddEntry(line.Substring(line.IndexOf(' ') + 1), line, repeat);
         }
 
@@ -357,7 +357,7 @@ namespace AntigravityRoute
                 if (hit == null) return null;
                 string reason = hit[4].Substring("reason=".Length);
                 if (reason == "power_resume") return "系统唤醒";
-                if (reason == "evidence_expired") return "双源证据过期";
+                if (reason == "evidence_expired") return "出口证据过期";
                 return reason == "-" ? null : reason;
             }
         }

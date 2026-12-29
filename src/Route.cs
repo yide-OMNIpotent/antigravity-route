@@ -140,11 +140,14 @@ namespace AntigravityRoute
 
     sealed class Upstream
     {
+        // Only a tunnel that carries no data yet is dialled again. The pauses add up to 12.7 s.
+        const int Tries = 8, NoMoreTriesAfter = 20000;
         internal string ProviderHost { get { return config.Host; } }
         readonly RouteConfig config;
 #if ROUTE_TEST
         readonly Func<TcpClient, string, int, Task> testDial;
         internal Action TestRetryWaiting;
+        internal Func<int, Task> TestRetryPause;
 #endif
         readonly FrontProxy front;
         readonly FrontSnapshot pinned;
@@ -169,19 +172,37 @@ namespace AntigravityRoute
 
         internal async Task<Tunnel> OpenTunnelAsync(string target, int port, CancellationToken token, bool retry = false, Action ensure = null)
         {
-            try { return await OpenOnceAsync(target, port, token, ensure).ConfigureAwait(false); }
-            catch (RouteException e)
+            var spent = System.Diagnostics.Stopwatch.StartNew();
+            int timeouts = 0;
+            for (int attempt = 1; ; attempt++)
             {
-                if (!retry || (e.Fault != Fault.Timeout && e.Fault != Fault.Io && e.Fault != Fault.Refused)) throw;
-            }
-            if (ensure != null) ensure();
+                RouteException error;
+                try { return await OpenOnceAsync(target, port, token, ensure).ConfigureAwait(false); }
+                catch (RouteException e) { error = e; }
+                error.Attempt = attempt;
+                if (error.Fault == Fault.Timeout) timeouts++;
+                if (!retry || !Transient(error) || attempt == Tries || timeouts == 2 || spent.ElapsedMilliseconds >= NoMoreTriesAfter)
+                    throw error;
+                if (ensure != null) ensure();
+                NoteRetry(error);
 #if ROUTE_TEST
-            if (TestRetryWaiting != null) TestRetryWaiting();
+                if (TestRetryWaiting != null) TestRetryWaiting();
 #endif
-            await Task.Delay(250, token).ConfigureAwait(false);
-            try { return await OpenOnceAsync(target, port, token, ensure).ConfigureAwait(false); }
-            catch (RouteException e) { e.Attempt = 2; throw; }
+                int pause = Math.Min(4000, 150 << (attempt - 1));
+#if ROUTE_TEST
+                if (TestRetryPause != null) await TestRetryPause(pause).ConfigureAwait(false);
+                else
+#endif
+                await Task.Delay(pause, token).ConfigureAwait(false);
+            }
         }
+
+        // The line was cut or stayed silent. A refused login, a wrong certificate or an answer from the other side is not that.
+        internal static bool Transient(RouteException error)
+        { return error.Fault == Fault.Timeout || error.Fault == Fault.Io || error.Fault == Fault.Refused; }
+
+        internal void NoteRetry(RouteException error)
+        { if (evidence != null) evidence("line_retry", error.Fault + "/" + error.Stage); }
 
         async Task<Tunnel> OpenOnceAsync(string target, int port, CancellationToken token, Action ensure)
         {

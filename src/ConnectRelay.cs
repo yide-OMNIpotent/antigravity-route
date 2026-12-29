@@ -18,6 +18,8 @@ namespace AntigravityRoute
         // A browser keeps finished connections open for minutes. When the web share is full, the longest
         // idle one makes room. A site that still owes an answer gets far longer before it counts as idle.
         const long IdleAfter = 5000, UnansweredAfter = 120000;
+        // How long one request may wait, in all, for a paused route to recover.
+        const int HoldLimit = 60000;
 
         sealed class Flow : IDisposable
         {
@@ -30,6 +32,10 @@ namespace AntigravityRoute
             internal WebGroup Group;
             internal long Generation;
             internal bool Classified, Revoked, Hard, Sending, Established, Recycled;
+            // A pause ended the current attempt before the client got an answer. The request itself goes on.
+            internal bool CutShort;
+            internal readonly Stopwatch Held = new Stopwatch();
+            internal CancellationTokenSource Attempt { get; private set; }
             // Relay clock. The complement (negative) means the browser spoke last. The initial value lies
             // in the far future, so a tunnel is never idle before its first timestamp.
             long lastByte = Int64.MinValue;
@@ -60,6 +66,29 @@ namespace AntigravityRoute
                 }
             }
 
+            // The caller holds the relay lock, so a pause sees either the old attempt or the new one.
+            internal CancellationToken Begin()
+            {
+                lock (cancelSync)
+                {
+                    if (Attempt != null) Attempt.Dispose();
+                    Attempt = CancellationTokenSource.CreateLinkedTokenSource(Token);
+                    CutShort = false;
+                    Tunnel = null;
+                    return Attempt.Token;
+                }
+            }
+
+            internal void End(CancellationTokenSource attempt, Tunnel outbound)
+            {
+                if (outbound != null) Close(outbound.Client);
+                lock (cancelSync) if (!finished && attempt != null && attempt == Attempt)
+                {
+                    try { attempt.Cancel(); }
+                    catch (AggregateException) { }
+                }
+            }
+
             static void Close(TcpClient client)
             {
                 try { client.Close(); }
@@ -73,6 +102,7 @@ namespace AntigravityRoute
                 lock (cancelSync)
                 {
                     finished = true;
+                    if (Attempt != null) Attempt.Dispose();
                     pending.Dispose();
                 }
             }
@@ -99,6 +129,9 @@ namespace AntigravityRoute
         internal Task Completed { get; private set; }
 #if ROUTE_TEST
         internal RouteClock TestClock;
+        internal static bool TestDetached; // serves only sockets handed to TestServe, no port is opened
+        internal long TestHold = -1;
+        internal void TestServe(TcpClient client) { Take(client); }
         internal Func<CancellationToken, Task> TestBeforeReply, TestDuringReply, TestAfterReply;
         internal int[] TestCounts { get { lock (sync) return new[] { clients.Count, unclassified, readingCount }; } }
         internal int TestBrowserCount { get { lock (sync) return browserCount; } }
@@ -126,10 +159,13 @@ namespace AntigravityRoute
             this.browserReport = browserReport;
             sync = coordinator == null ? new object() : coordinator.Sync;
             listener = new TcpListener(IPAddress.Loopback, 0);
+            if (coordinator != null) coordinator.Revoked += Revoke;
+#if ROUTE_TEST
+            if (TestDetached) { Completed = Task.FromResult(0); return; }
+#endif
             listener.Server.ExclusiveAddressUse = true;
             listener.Start(32);
             Port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            if (coordinator != null) coordinator.Revoked += Revoke;
             Completed = Accept();
         }
 
@@ -158,9 +194,16 @@ namespace AntigravityRoute
                     if (reply != null && reply.Status == TaskStatus.RanToCompletion) flow.Established = true;
                     if (flow.Established) continue;
                 }
+                var outbound = flow.Tunnel;
+                if (!hard && coordinator != null && flow.Classified && flow.Path != RelayPath.Denied && !flow.Sending)
+                {
+                    flow.CutShort = true;
+                    var attempt = flow.Attempt;
+                    ThreadPool.QueueUserWorkItem(_ => flow.End(attempt, outbound));
+                    continue;
+                }
                 flow.Revoked = true;
                 flow.Hard |= hard;
-                var outbound = flow.Tunnel;
                 bool closeInbound = hard || flow.Sending || !flow.Classified;
                 ThreadPool.QueueUserWorkItem(_ => flow.Abort(outbound, closeInbound));
             }
@@ -179,26 +222,30 @@ namespace AntigravityRoute
                     if (unexpected) failure(new RouteException(Fault.Io, "relay_listener"));
                     return;
                 }
-
-                Flow flow = null;
-                lock (sync)
-                {
-                    if (!disposed)
-                    {
-                        // Apply clock-based expiry to older flows before admitting this connection.
-                        if (coordinator != null) coordinator.Status();
-                        if (clients.Count < TotalLimit && unclassified < UnclassifiedLimit)
-                        {
-                            flow = new Flow(client);
-                            clients.Add(flow);
-                            unclassified++;
-                        }
-                        else if (web != null) web.Overflow();
-                    }
-                }
-                if (flow == null) { client.Close(); continue; }
-                GC.KeepAlive(Serve(flow));
+                Take(client);
             }
+        }
+
+        void Take(TcpClient client)
+        {
+            Flow flow = null;
+            lock (sync)
+            {
+                if (!disposed)
+                {
+                    // Apply clock-based expiry to older flows before admitting this connection.
+                    if (coordinator != null) coordinator.Status();
+                    if (clients.Count < TotalLimit && unclassified < UnclassifiedLimit)
+                    {
+                        flow = new Flow(client);
+                        clients.Add(flow);
+                        unclassified++;
+                    }
+                    else if (web != null) web.Overflow();
+                }
+            }
+            if (flow == null) { client.Close(); return; }
+            GC.KeepAlive(Serve(flow));
         }
 
         async Task Serve(Flow flow)
@@ -263,30 +310,31 @@ namespace AntigravityRoute
                     if (!RoutePolicy.Authorizes(path, role)) throw new RouteException(Fault.Owner, "relay_owner");
 
                     EnsurePeer(socket, remote, local, owner, role, path, false);
-                    lock (sync)
-                    {
-                        CheckRevocation(flow);
-                        flow.Generation = coordinator == null ? (ready ? manualEpoch : DenyPending()) : coordinator.Admit(null);
-                        // Only a request that may really go out can cost an idle tunnel its place.
-                        if (path == RelayPath.BrowserClash && browserCount > BrowserLimit) RecycleIdle();
-                    }
-
-                    Action check = () => CheckPending(flow);
-                    Action frontCheck = () => { check(); EnsurePeer(socket, remote, local, owner, role, path, true); check(); };
                     if (timing != null) timing(WebStep.Caller, watch.ElapsedMilliseconds - headerMs);
-                    using (var tunnel = await Open(path, target, browserTarget, flow.Token, check, frontCheck, timing).ConfigureAwait(false))
+                    Action check = () => CheckPending(flow);
+                    Action peerCheck = () => EnsurePeer(socket, remote, local, owner, role, path, true);
+                    Tunnel opened = null;
+                    while (opened == null)
                     {
+                        if (await Hold(flow, socket).ConfigureAwait(false)) peerCheck();
+                        CancellationToken attempt;
                         lock (sync)
                         {
-                            CheckPending(flow);
-                            flow.Tunnel = tunnel;
+                            CheckRevocation(flow);
+                            flow.Generation = coordinator == null ? (ready ? manualEpoch : DenyPending()) : coordinator.Admit(null);
+                            // Only a request that may really go out can cost an idle tunnel its place.
+                            if (path == RelayPath.BrowserClash && browserCount > BrowserLimit) RecycleIdle();
+                            attempt = flow.Begin();
                         }
-#if ROUTE_TEST
-                        if (TestBeforeReply != null) await TestBeforeReply(flow.Token).ConfigureAwait(false);
-#endif
-                        check();
-                        EnsurePeer(socket, remote, local, owner, role, path, true);
-                        lock (sync) { CheckPending(flow); flow.Sending = true; }
+                        try { opened = await Establish(flow, path, target, browserTarget, attempt, check, peerCheck, timing).ConfigureAwait(false); }
+                        catch (Exception)
+                        {
+                            // Closing the sockets of a cut attempt can surface as any error. What a pause cut short starts over.
+                            if (!StartsOver(flow)) throw;
+                        }
+                    }
+                    using (var tunnel = opened)
+                    {
 #if ROUTE_TEST
                         if (TestDuringReply != null) await TestDuringReply(flow.Token).ConfigureAwait(false);
 #endif
@@ -336,6 +384,55 @@ namespace AntigravityRoute
                 }
                 flow.Dispose();
             }
+        }
+
+        // One attempt, up to the point where the client may be told that its tunnel is open.
+        async Task<Tunnel> Establish(Flow flow, RelayPath path, string target, RoutePolicy.BrowserTarget browserTarget,
+            CancellationToken attempt, Action check, Action peerCheck, Action<WebStep, long> timing)
+        {
+            var tunnel = await Open(path, target, browserTarget, attempt, check, () => { check(); peerCheck(); check(); }, timing).ConfigureAwait(false);
+            bool keep = false;
+            try
+            {
+                lock (sync)
+                {
+                    CheckPending(flow);
+                    flow.Tunnel = tunnel;
+                }
+#if ROUTE_TEST
+                if (TestBeforeReply != null) await TestBeforeReply(attempt).ConfigureAwait(false);
+#endif
+                check();
+                peerCheck();
+                lock (sync) { CheckPending(flow); flow.Sending = true; }
+                keep = true;
+                return tunnel;
+            }
+            finally { if (!keep) tunnel.Dispose(); }
+        }
+
+        bool StartsOver(Flow flow)
+        { lock (sync) return flow.CutShort && !flow.Revoked && !flow.Hard && !disposed; }
+
+        // While the route is paused a new request waits here instead of failing. It leaves when the client gives up.
+        async Task<bool> Hold(Flow flow, Socket socket)
+        {
+            if (coordinator == null || !coordinator.Waiting) return false;
+            int limit = HoldLimit;
+#if ROUTE_TEST
+            if (TestHold >= 0) limit = (int)TestHold;
+#endif
+            flow.Held.Start();
+            try
+            {
+                while (flow.Held.ElapsedMilliseconds < limit && coordinator.Waiting)
+                {
+                    EnsureClient(socket);
+                    await Task.Delay(100, flow.Token).ConfigureAwait(false);
+                }
+            }
+            finally { flow.Held.Stop(); }
+            return true;
         }
 
         Task<Tunnel> Open(RelayPath path, string host, RoutePolicy.BrowserTarget target, CancellationToken token,
@@ -424,10 +521,15 @@ namespace AntigravityRoute
             }
         }
 
+        static void EnsureClient(Socket socket)
+        {
+            if (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0)
+                throw new RouteException(Fault.Io, "client_closed");
+        }
+
         void EnsurePeer(Socket socket, IPEndPoint remote, IPEndPoint local, int pid, string role, RelayPath path, bool resolveAgain)
         {
-            if ((socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0))
-                throw new RouteException(Fault.Io, "client_closed");
+            EnsureClient(socket);
             if (TcpTable.Owner(remote, local) != pid ||
                 (resolveAgain && (!RoutePolicy.Authorizes(path, role) || authorizer(pid) != role)))
                 throw new RouteException(Fault.Owner, "relay_owner");

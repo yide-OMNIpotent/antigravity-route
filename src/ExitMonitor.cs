@@ -19,11 +19,16 @@ namespace AntigravityRoute
         internal readonly DateTime Time;
         internal readonly long Monotonic;
         internal int Count { get { return Samples.Count(ip => ip != null); } }
+        // Starting needs both sources. A running route may go on while one of them confirms the expected exit
+        // and the other one is only unreachable.
+        internal readonly bool Enough;
 
-        internal ExitResult(IPAddress expected, IPAddress[] samples, RouteException[] failures, RouteClock clock = null)
+        internal ExitResult(IPAddress expected, IPAddress[] samples, RouteException[] failures, RouteClock clock = null, long evidence = -1)
         {
             clock = clock ?? RouteClock.Live;
-            Time = clock.Utc; Monotonic = clock.Now;
+            long now = clock.Now;
+            Monotonic = evidence < 0 ? now : evidence;
+            Time = clock.Utc.AddMilliseconds(Monotonic - now);
             Samples = samples;
             Failures = failures;
             if (samples.Any(ip => ip != null && ip.AddressFamily != AddressFamily.InterNetwork) ||
@@ -32,7 +37,13 @@ namespace AntigravityRoute
                      (Count == 2 && !samples[0].Equals(samples[1]))) State = ExitState.Mismatch;
             else if (Count < 2) State = ExitState.Insufficient;
             else State = expected == null ? ExitState.Confirm : ExitState.Match;
+            Enough = !HardFailure && (State == ExitState.Match || (State == ExitState.Insufficient && expected != null && Count > 0 &&
+                failures.All(e => e == null || Unreachable(e))));
         }
+
+        // An answer that cannot be read as a public address is not silence, so it never counts as unreachable.
+        static bool Unreachable(RouteException error)
+        { return Upstream.Transient(error) || error.Fault == Fault.Target || error.Fault == Fault.FrontConnect; }
 
         internal bool HardFailure
         {
@@ -51,10 +62,16 @@ namespace AntigravityRoute
     sealed class ExitMonitor
     {
         internal static readonly string[] Sources = { "api.ipify.org", "checkip.amazonaws.com" };
+        // Suppliers drop connections at random. A source gets another try unless that would delay the round too much.
+        const int Tries = 3, FirstTry = 6000, LaterTry = 10000, NoMoreTriesAfter = 8000;
         readonly RouteConfig config;
         readonly Upstream upstream;
+        // A source that asked for fewer requests is left alone until then; the other one goes on.
+        readonly long[] resume = new long[Sources.Length];
+        readonly int[] refusal = new int[Sources.Length];
 #if ROUTE_TEST
         readonly Func<Stream, string, string, Task<Stream>> tlsClient;
+        internal Func<string, Task<IPAddress>> TestSource;
         internal ExitMonitor(RouteConfig config, Upstream upstream, Func<Stream, string, string, Task<Stream>> tlsClient = null)
         { this.config = config; this.upstream = upstream; this.tlsClient = tlsClient ?? Wire.Tls; }
 #else
@@ -62,19 +79,39 @@ namespace AntigravityRoute
         { this.config = config; this.upstream = upstream; }
 #endif
 
-        internal async Task<ExitResult> Check(CancellationToken token, Action<int> progress = null)
+        internal async Task<ExitResult> Check(CancellationToken token, Action<int> progress = null, Action matched = null)
         {
             var samples = new IPAddress[Sources.Length];
             var failures = new RouteException[Sources.Length];
+            long evidence = -1;
             for (int i = 0; i < Sources.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
+                long rest = resume[i] - RouteClock.Live.Now;
+                if (rest > 0)
+                {
+                    failures[i] = new RouteException(Fault.Target, "exit_http", refusal[i]) { RetryAfterSeconds = (int)((rest + 999) / 1000) };
+                    continue;
+                }
                 if (progress != null) progress(i);
-                try { samples[i] = await Probe(Sources[i], token).ConfigureAwait(false); }
+                try
+                {
+                    samples[i] = await Ask(Sources[i], token).ConfigureAwait(false);
+                    if (config.Expected != null && config.Expected.Equals(samples[i]))
+                    {
+                        evidence = RouteClock.Live.Now;
+                        if (matched != null) matched();
+                    }
+                }
                 catch (RouteException e)
                 {
                     failures[i] = e;
-                    if (e.Fault == Fault.Authentication || e.Fault == Fault.Tls || e.Fault == Fault.FrontOwner)
+                    if (e.RetryAfterSeconds > 0)
+                    {
+                        resume[i] = RouteClock.Live.Now + e.RetryAfterSeconds * 1000L;
+                        refusal[i] = e.Code;
+                    }
+                    if (e.Fault == Fault.Family || e.Fault == Fault.Authentication || e.Fault == Fault.Tls || e.Fault == Fault.FrontOwner)
                     {
                         for (int j = i + 1; j < Sources.Length; j++) failures[j] = new RouteException(Fault.Insufficient, "source_skipped");
                         break;
@@ -86,15 +123,33 @@ namespace AntigravityRoute
                     break;
                 }
             }
-            return new ExitResult(config.Expected, samples, failures);
+            return new ExitResult(config.Expected, samples, failures, evidence: evidence);
         }
 
-        async Task<IPAddress> Probe(string host, CancellationToken token)
+        async Task<IPAddress> Ask(string host, CancellationToken token)
         {
+            var spent = System.Diagnostics.Stopwatch.StartNew();
+            for (int attempt = 1; ; attempt++)
+            {
+                RouteException error;
+                try { return await Probe(host, attempt == 1 ? FirstTry : LaterTry, token).ConfigureAwait(false); }
+                catch (RouteException e) { error = e; }
+                error.Attempt = attempt;
+                if (attempt == Tries || !Upstream.Transient(error) || spent.ElapsedMilliseconds >= NoMoreTriesAfter) throw error;
+                upstream.NoteRetry(error);
+                await Task.Delay(150 * attempt, token).ConfigureAwait(false);
+            }
+        }
+
+        async Task<IPAddress> Probe(string host, int budget, CancellationToken token)
+        {
+#if ROUTE_TEST
+            if (TestSource != null) return await TestSource(host).ConfigureAwait(false);
+#endif
             var step = new HandshakeStep("exit_connect");
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                deadline.CancelAfter(TimeSpan.FromSeconds(10));
+                deadline.CancelAfter(budget);
                 try
                 {
                     using (var tunnel = await upstream.OpenTunnelAsync(host, 443, deadline.Token).ConfigureAwait(false))
