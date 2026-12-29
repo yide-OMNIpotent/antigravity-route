@@ -27,8 +27,8 @@ namespace AntigravityRoute
             Clock.Millis = 0;
             var expected = IPAddress.Parse("8.8.4.4");
             Func<int, ExitResult> sample = count => new ExitResult(expected,
-                new[] { expected, count == 2 ? expected : null },
-                new[] { null, count == 2 ? null : new RouteException(Fault.Timeout, "exit_http") }, Clock);
+                new[] { count > 0 ? expected : null, count == 2 ? expected : null },
+                new[] { count > 0 ? null : new RouteException(Fault.Timeout, "exit_http"), count == 2 ? null : new RouteException(Fault.Timeout, "exit_http") }, Clock);
             var gate = new ExitGate(sample(2), Clock);
             if (state != "ready") gate.Start();
             if (state == "fluctuating")
@@ -36,7 +36,13 @@ namespace AntigravityRoute
                 Clock.Millis = 30000;
                 var round = gate.TryStart();
                 Clock.Millis = 40000;
-                gate.Apply(round, sample(1));
+                gate.Apply(round, sample(0));
+            }
+            if (state == "one-source")
+            {
+                Clock.Millis = 30000;
+                gate.Apply(gate.TryStart(), sample(1));
+                Clock.Millis = 38000;
             }
             if (state == "paused" || state == "recovering")
             {
@@ -87,7 +93,7 @@ namespace AntigravityRoute
                         window.ClientSize = new Size((int)(464 * factor), Math.Min(704, (int)(632 * factor)));
                         ScaleFonts(window, factor);
                     }
-                    var modes = scale == 100 ? new[] { "ready", "running", "fluctuating", "paused", "recovering", "locked", "bypass", "stopped", "empty" } :
+                    var modes = scale == 100 ? new[] { "ready", "running", "one-source", "fluctuating", "paused", "recovering", "locked", "bypass", "stopped", "empty" } :
                         new[] { "ready", "paused", "locked", "bypass" };
                     foreach (string state in modes)
                     {

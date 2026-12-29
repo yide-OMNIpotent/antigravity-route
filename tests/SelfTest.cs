@@ -122,6 +122,14 @@ namespace AntigravityRoute
                 await Check(results, "n10_refused_request_costs_no_tunnel", N10RefusedRequests);
                 await Check(results, "n11_fresh_tunnel_is_not_idle", N11FreshTunnel);
                 await Check(results, "n12_core_reserve_survives_web_burst", N12CoreReserve);
+                await Check(results, "n13_unassociated_client_does_not_lock", () => Sync(N13UnassociatedClient));
+                await Check(results, "n14_unreadable_client_does_not_stop_the_check", () => Sync(N14UnreadableClient));
+                await Check(results, "n15_one_matching_source_keeps_the_route", () => Sync(N15OneSource));
+                await Check(results, "n16_evidence_counts_from_the_match", () => Sync(N16EvidenceTime));
+                await Check(results, "n17_probe_survives_dropped_connections", N17ProbeRetries);
+                await Check(results, "n18_core_tunnel_survives_drops", N18DialRetries);
+                await Check(results, "n19_new_request_waits_for_recovery", N19HeldRequests);
+                await Check(results, "n20_pause_restarts_unanswered_request", N20CutShort);
             }
             else return false;
 

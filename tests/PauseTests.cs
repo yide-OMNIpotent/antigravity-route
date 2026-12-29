@@ -30,7 +30,7 @@ namespace AntigravityRoute
             var round = gate.TryStart();
             Require(round != null && !gate.Trigger() && gate.TryStart() == null, "single_flight");
             clock.Millis = 40000;
-            Require(gate.Apply(round, Sample(clock, 1)), "partial_result");
+            Require(gate.Apply(round, Sample(clock, 0)), "empty_result");
             Require(gate.Status().Mode == RouteMode.Fluctuating && gate.Status().Age == 40000 && gate.Status().Next == 5000, "fast_retest");
             gate.Admit(null);
             clock.Millis = 45000;
@@ -114,7 +114,7 @@ namespace AntigravityRoute
             {
                 retries.Millis += 30000;
                 Require(gateRetry.Apply(gateRetry.TryStart(), Sample(retries, 0)), "failed_round");
-                Require(gateRetry.Status().Next == (i == 0 ? 5000 : i == 1 ? 10000 : 30000), "retry_backoff");
+                Require(gateRetry.Status().Next == (i == 0 ? 5000 : 10000), "retry_backoff");
             }
             retries.Millis += 30000;
             var rate = new RouteException(Fault.Target, "exit_http", 429) { RetryAfterSeconds = 60 };
@@ -157,6 +157,7 @@ namespace AntigravityRoute
                 Require((await Wire.Header(wire, 8192, None)).Contains("200"), "committed");
                 await established.Task;
                 clock.Millis = 90000;
+                relay.TestHold = 0;
                 Require((await RelayRequest(relay, "aicode.googleapis.com")).Contains("503 Antigravity Route Paused"), "blocked_new_flow");
                 pending.SetResult(true);
                 for (int elapsed = 0; elapsed < realMilliseconds; elapsed += 5000)
@@ -191,6 +192,7 @@ namespace AntigravityRoute
             using (var relay = new ConnectRelay(new Upstream(Http, upstream.Dial), p => p == pid ? "test" : null,
                 (r, t, st, n) => { }, e => { }, gate))
             {
+                relay.TestHold = 0;
                 var server = upstream.Serve(async stream =>
                 {
                     await Wire.Header(stream, 8192, None);

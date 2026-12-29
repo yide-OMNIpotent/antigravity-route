@@ -443,6 +443,7 @@ namespace AntigravityRoute
                 using (var relay = BrowserRelay(supplier, BoundBrowser(front), gate:gate))
                 {
                     gate.Start();
+                    relay.TestHold = 0;
                     clock.Millis = 90000;
                     Require(await WebRequest(relay,Ncbi)==503,"c14_expiry_stops_new_web");
                     gate.Resume();

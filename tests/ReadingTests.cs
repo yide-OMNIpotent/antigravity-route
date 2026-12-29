@@ -407,6 +407,7 @@ namespace AntigravityRoute
                     return GoodRole;
                 }, (a,b,c,d)=>{}, e=> gate.Lock(e), gate, reading: Bound(front)))
                 {
+                    relay.TestHold = 0;
                     Func<CancellationToken,Task> stopPoint = async token =>
                     {
                         seen.TrySetResult(true);
@@ -556,6 +557,7 @@ namespace AntigravityRoute
                 Require(await WebRequest(relay, Wechat) == 200, "w10_reading_healthy");
                 await serve;
                 clock.Millis = 90000;
+                relay.TestHold = 0;
                 Require(await WebRequest(relay, Core) == 503 && gate.Status().Cause == "evidence_expired" &&
                     !supplier.PendingFromThisProcess, "w10_reading_does_not_refresh_isp_evidence");
             }

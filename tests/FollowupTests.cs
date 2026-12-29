@@ -55,6 +55,8 @@ namespace AntigravityRoute
                 try { native = ServiceRow.Find(Convert.ToString(row["Name"])); }
                 catch (Win32Exception) { continue; } // This account may not read every service.
                 Require(native != null, "n02_installed_service_found");
+                // Without administrator rights WMI leaves some registrations blank. Then there is nothing to compare with.
+                if (Convert.ToString(row["StartName"]).Length == 0 && Convert.ToString(row["PathName"]).Length == 0) continue;
                 Require(native.Account == Convert.ToString(row["StartName"]) && native.Path == Convert.ToString(row["PathName"]), "n02_registration");
                 compared++;
                 if (native.Running == (Convert.ToString(row["State"]) == "Running") && native.Pid == Convert.ToInt32(row["ProcessId"])) sameState++;
@@ -226,6 +228,12 @@ namespace AntigravityRoute
             }
         }
 
+        static bool Answered(TcpClient peer)
+        {
+            try { return peer.Available > 0 || Ended(peer); }
+            catch (Exception) { return true; }
+        }
+
         static async Task N12CoreReserve()
         {
             var clock = new FixtureClock();
@@ -243,6 +251,8 @@ namespace AntigravityRoute
                 Func<string, Task> start = async host =>
                 {
                     burst.Add(await StartClient(relay, host));
+                    // Only eight connections may be unread at once, so the next one waits until this one was taken in.
+                    await WaitFor(() => burst.Count(Answered) + relay.TestCounts[0] >= held.Count + burst.Count, "n12_taken_in");
                     await WaitFor(() => relay.TestCounts[1] < 4, "n12_headers_read");
                 };
                 try
@@ -254,6 +264,7 @@ namespace AntigravityRoute
                         var peer = await StartClient(relay, host);
                         held.Add(peer);
                         Require(await TunnelStatus(peer) == 200, "n12_full_shares");
+                        await Exchange(peer); // the reply proves the tunnel was stamped before the clock moves
                     }
                     clock.Millis = 25000; // every web tunnel is idle, so a full share accepts newcomers for checking
                     trusted = false;      // and each of them is checked for about half a second before it is refused

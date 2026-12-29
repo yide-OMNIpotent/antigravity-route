@@ -86,6 +86,14 @@ offline = {
     "n10_refused_request_costs_no_tunnel",
     "n11_fresh_tunnel_is_not_idle",
     "n12_core_reserve_survives_web_burst",
+    "n13_unassociated_client_does_not_lock",
+    "n14_unreadable_client_does_not_stop_the_check",
+    "n15_one_matching_source_keeps_the_route",
+    "n16_evidence_counts_from_the_match",
+    "n17_probe_survives_dropped_connections",
+    "n18_core_tunnel_survives_drops",
+    "n19_new_request_waits_for_recovery",
+    "n20_pause_restarts_unanswered_request",
 }
 expected = {"long_sse_soft_pause_65s"} if options.long_flow else offline
 missing = expected - passed
