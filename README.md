@@ -4,11 +4,11 @@
 
 <p align="center"><strong>先核验出口，再启动。</strong><br>Verify your proxy exit before launch.</p>
 
-<p align="center"><a href="https://github.com/yide-OMNIpotent/antigravity-route/releases/tag/v2.0">下载 Windows x64 · Download</a> · <a href="docs/网页诊断说明.txt">网页诊断说明</a> · <a href="#english">English</a> · <a href="PRIVACY.md">隐私说明</a> · <a href="docs/用户手册.txt">使用手册</a></p>
+<p align="center"><a href="https://github.com/yide-OMNIpotent/antigravity-route/releases/tag/v2.2">下载 Windows x64 · Download</a> · <a href="docs/网页诊断说明.txt">网页诊断说明</a> · <a href="#english">English</a> · <a href="PRIVACY.md">隐私说明</a> · <a href="docs/用户手册.txt">使用手册</a></p>
 
-**V2.0 · 程序未签名 · 中文界面**
+**V2.2 · 程序未签名 · 中文界面**
 
-Antigravity Route 是适用于 Google Antigravity 桌面端的第三方 Windows 启动器。它用两个独立来源核对你自备代理的出口 IPv4。核验通过后可启动客户端，运行期间定期复检。项目独立开发，与 Google 没有隶属关系，未经 Google 背书。
+Antigravity Route 是适用于 Google Antigravity 桌面端的第三方 Windows 启动器。它用两个独立来源核对你自备代理的出口 IPv4。两个来源都符合预期才能启动客户端，运行期间定期复检。项目独立开发，与 Google 没有隶属关系，未经 Google 背书。
 
 ## 通用网页、微信与本地诊断
 
@@ -22,7 +22,7 @@ Clash 按现有规则决定阅读出口，固定 ISP 核验只覆盖核心线路
 
 ## 三步开始
 
-1. **准备**　Windows x64、.NET Framework 4.8、当前用户默认位置安装的官方桌面端和自备代理。从 [V2.0 发布页](https://github.com/yide-OMNIpotent/antigravity-route/releases/tag/v2.0) 下载 `AntigravityRoute-2.0-Windows-x64.zip` 和 `SHA256SUMS.txt`，校验后解压。保存工作，正常退出已打开的官方客户端和旧版 Route。
+1. **准备**　Windows x64、.NET Framework 4.8、当前用户默认位置安装的官方桌面端和自备代理。从 [V2.2 发布页](https://github.com/yide-OMNIpotent/antigravity-route/releases/tag/v2.2) 下载 `AntigravityRoute-2.2-Windows-x64.zip` 和 `SHA256SUMS.txt`，校验后解压。保存工作，正常退出已打开的官方客户端和旧版 Route。
 2. **设置**　打开 `AntigravityRoute.exe`，进入「接入设置」，粘贴一条代理资料或手填。根据供应商说明选择 HTTPS CONNECT、HTTP CONNECT 或 SOCKS5，填写预期公网 IPv4。地址留空只能观测。可选择直连供应商或使用受支持的本机 Clash 前置。
 3. **核验**　点击「检测线路」。如有确认提示，先核对真实路径和凭据传输方式。看到「符合预期」后点「启动 Antigravity」。保持 Route 运行。正常退出时先保存工作并退出官方桌面端，再停止转发并退出 Route。
 
@@ -34,6 +34,7 @@ Clash 按现有规则决定阅读出口，固定 ISP 核验只覆盖核心线路
 | --- | --- |
 | 导入失败 | 重新导入，或选择「恢复原输入」「确认当前输入」，再检测 |
 | 自动识别发现线路变化 | 核对前置状态后重新选择。不要误把直连当作前置 |
+| 显示「已暂停新连接」 | 供应商线路连续 90 秒核验不通。新请求最多等 60 秒，连续两轮合格后自动恢复。经常出现时请检查供应商线路 |
 | 电脑唤醒 | 启动前需要重测。转发期间先暂停新连接，连续两轮合格后恢复 |
 | 线路锁定 | 停止转发，核对出口、证书和认证信息后重新检测 |
 | 提示「没有走 Route」 | 退出官方客户端，停止转发，勾选「同时设置 Electron 代理参数」后重新检测 |
@@ -46,7 +47,7 @@ Clash 按现有规则决定阅读出口，固定 ISP 核验只覆盖核心线路
 
 An independent Windows launcher for the Google Antigravity desktop client. It checks your proxy's exit IPv4 against two sources before launch and periodically rechecks it during use. This project is not affiliated with or endorsed by Google.
 
-1. Download the Windows x64 ZIP and `SHA256SUMS.txt` from the [V2.0 release](https://github.com/yide-OMNIpotent/antigravity-route/releases/tag/v2.0). Verify the archive, then extract it. Install the official desktop app separately and bring your own proxy.
+1. Download the Windows x64 ZIP and `SHA256SUMS.txt` from the [V2.2 release](https://github.com/yide-OMNIpotent/antigravity-route/releases/tag/v2.2). Verify the archive, then extract it. Install the official desktop app separately and bring your own proxy.
 2. Exit any running desktop client and earlier Route versions. Open `AntigravityRoute.exe`, choose **接入设置** (Connection settings) and enter your proxy details and expected exit IPv4.
 3. Choose **检测线路** (Check route). Wait for **符合预期** (Matches expected address), then click **启动 Antigravity**. Leave Route running until you close the client.
 
@@ -61,7 +62,7 @@ Two samples alone do not prove a match. Browser, plugin, UDP/WebRTC and system D
 将 ZIP 和校验文件放在同一目录，用 PowerShell 比对 ZIP 对应的哈希值。Run these commands in the download folder. Compare the ZIP hash with its entry before extracting.
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\AntigravityRoute-2.0-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\AntigravityRoute-2.2-Windows-x64.zip
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ~~~
 
@@ -76,7 +77,7 @@ python -B .\tests\run.py --binary .\artifacts\test\AntigravityRoute.Tests.exe
 python -B .\tests\run.py --binary .\artifacts\test\AntigravityRoute.Tests.exe --long-flow
 ~~~
 
-换回 V1.0 时，先保存并退出官方客户端，停止并退出本版，再打开旧版。两版的设置分开保存，不能同时用来启动客户端。
+换回 V2.0 时，先保存并退出官方客户端，停止并退出本版，再打开旧版。两版共用保存的线路和历史，不能同时运行。
 
 The bundled delegated TLD snapshot is the IANA TLD list version 2026121901. It is used offline and does not identify a destination IP. See [IANA Root Files](https://www.iana.org/domains/root/files) and the [IANA Special-Use Registry](https://www.iana.org/assignments/special-use-domain-names/).
 

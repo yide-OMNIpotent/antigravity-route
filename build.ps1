@@ -19,7 +19,7 @@ switch ($Target) {
         $name = 'AntigravityRoute.Tests.exe'
         $options += '/define:ROUTE_TEST', '/reference:System.Management.dll'
         $tests = @('BrowserTests', 'FixtureClock', 'FollowupTests', 'FrontTests', 'HandshakeTests', 'LineageTests', 'LoopbackTest', 'PauseTests',
-            'PrivacyTests', 'ProductionTests', 'ReadingTests', 'RegressionTests', 'SelfTest', 'WebDiagnosticsTests')
+            'PrivacyTests', 'ProductionTests', 'ReadingTests', 'RegressionTests', 'SelfTest', 'SteadyTests', 'WebDiagnosticsTests')
         $sources += @($tests | ForEach-Object { Join-Path $PSScriptRoot "tests\$_.cs" })
     }
     'Preview' {
