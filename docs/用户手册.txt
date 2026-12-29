@@ -1,4 +1,4 @@
-Antigravity Route 2.0 用户手册
+Antigravity Route 2.2 用户手册
 
 这是适用于 Google Antigravity Windows 桌面端的独立、非官方线路核验工具。
 需要 Windows x64、.NET Framework 4.8、默认位置的官方桌面端和自备代理。
@@ -16,15 +16,19 @@ Antigravity Route 2.0 用户手册
 
 核对下载包
 在存放 ZIP 和 SHA256SUMS.txt 的目录打开 PowerShell，运行：
-Get-FileHash -Algorithm SHA256 -LiteralPath .\AntigravityRoute-2.0-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\AntigravityRoute-2.2-Windows-x64.zip
 将 Hash 与 SHA256SUMS.txt 的 ZIP 对应值比对。解压后也可对 .\AntigravityRoute.exe 计算哈希并比对。
 
 使用过程中
 - 导入失败会作废旧检测。可重新导入、编辑后点「确认当前输入」，或点「恢复原输入」。之后重新检测。
 - 电脑唤醒后，未完成的确认、检测和启动准备均需重来。已转发的线路暂停新连接并重新核验。
-- 若出口证据失效，Route 暂停新连接，由下一轮复检更新。两轮独立合格结果才恢复。
+- 转发期间约每 30 秒复检一次。连接被供应商掐断时会马上重试。一个来源符合预期、另一个连不上时继续转发，首页显示「1/2 样本 · 符合预期」。
+  任何一个来源报出别的地址，都会立刻锁定。
+- 连续 90 秒没有一个来源核验成功时，Route 暂停新连接。已建立的连接继续，新请求最多等 60 秒，两轮合格后自动接着处理。
 - 如遇出口变化、证书或认证等安全错误导致锁定，停止转发并排查后重新检测。
 - 如提示「Antigravity 没有走 Route」，先退出官方客户端，再停止转发，确认已勾选「同时设置 Electron 代理参数」后重新检测。
+- 客户端会用自己的程序运行脚本，有时 Route 认不出它的来源。诊断详情会显示「来源未核验，不予转发」，只是拒绝它联网，其他连接照常。
+  监视发现它绕开 Route 直接连出去时，仍会锁定整条线路。
 - 使用「立即复检」手动复查。暂停期间已有连接可以继续。失败消息由你核对后决定是否重发。
 - 正常退出时，先在官方客户端保存工作并退出，再停止转发并退出 Route。紧急时可直接停止转发，当前请求可能中断。
 - 关闭 Route 窗口时可选保留转发到托盘，或退出 Route 并停止转发。

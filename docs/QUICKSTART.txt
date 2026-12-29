@@ -1,4 +1,4 @@
-Antigravity Route 2.0  |  Windows x64
+Antigravity Route 2.2  |  Windows x64
 
 Independent launcher for Google Antigravity. This release has a Chinese interface.
 No proxy service or Google account is included. The executable is unsigned.
